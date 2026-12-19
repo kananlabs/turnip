@@ -5,10 +5,12 @@
 pub mod bash;
 pub mod edit;
 pub mod image_sniff;
+pub mod job;
 pub mod read;
 pub mod write;
 
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::Value;
 
@@ -107,12 +109,14 @@ pub struct ToolRegistry {
 
 impl ToolRegistry {
     pub fn new(env: ToolEnv) -> ToolRegistry {
+        let jobs = Arc::new(job::JobStore::new(env.cwd.clone()));
         ToolRegistry {
             tools: vec![
                 Box::new(read::ReadTool { env: env.clone() }),
                 Box::new(edit::EditTool { env: env.clone() }),
                 Box::new(write::WriteTool { env: env.clone() }),
-                Box::new(bash::BashTool { env }),
+                Box::new(bash::BashTool::with_jobs(env.clone(), Arc::clone(&jobs))),
+                Box::new(job::JobTool { env, jobs }),
             ],
         }
     }

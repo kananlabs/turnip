@@ -5,13 +5,17 @@
 //! found on `PATH` (WSL or Git Bash) and falls back to PowerShell, so the
 //! same tool works natively on every platform; `bash.shell` configures it.
 
-use std::io::Read;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use super::job::{jobs_dir, JobStore};
 use super::{cap_output, config_patterns, glob_match, Tool, ToolEnv, ToolIo};
 use crate::provider::{ToolDef, ToolParam};
 
@@ -19,7 +23,8 @@ const BASH_DESCRIPTION: &str = "Run a bash command and return its combined outpu
     Working directory is preserved through the command itself: use absolute paths or `cd` \
     within a single command. Commands receive a safe baseline environment plus variables \
     allowed by configuration. Long-running commands keep streaming; set timeout_seconds above \
-    the default for slow builds and tests.";
+    the default for slow builds and tests. Set background: true to start a long-running \
+    command as a job and manage it with the job tool.";
 
 const BASELINE_ENV: &[&str] = &[
     "PATH",
@@ -38,6 +43,7 @@ const BASELINE_ENV: &[&str] = &[
 
 pub struct BashTool {
     pub env: ToolEnv,
+    jobs: Arc<JobStore>,
 }
 
 impl Tool for BashTool {
@@ -58,7 +64,15 @@ impl Tool for BashTool {
                     r#type: "integer",
                     item_type: None,
                     description: "Optional override of the default timeout. Use a higher \
-                                  value for slow builds or tests.",
+                                  value for slow builds or tests. Background jobs default to \
+                                  no timeout.",
+                    required: false,
+                },
+                ToolParam {
+                    name: "background",
+                    r#type: "boolean",
+                    item_type: None,
+                    description: "Run the command as a background job and return its job number.",
                     required: false,
                 },
             ],
@@ -72,6 +86,23 @@ impl Tool for BashTool {
         if command.trim().is_empty() {
             return "error: 'command' is empty".into();
         }
+        if args
+            .get("background")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            let timeout_ms = self.requested_timeout_ms(args.get("timeout_seconds"));
+            return match self.spawn(command) {
+                Err(error) => format!("error: cannot start shell: {error}"),
+                Ok((program, child)) => match self.jobs.spawn(command, child, timeout_ms) {
+                    Ok(id) => format!(
+                        "Started background job {id}: {program} -c {command}\n\
+                         Use the job tool with action=output, wait, status, or stop to manage it."
+                    ),
+                    Err(error) => format!("error: {error}"),
+                },
+            };
+        }
         let timeout_ms = self.timeout_ms(args.get("timeout_seconds"));
         match self.spawn(command) {
             Err(error) => format!("error: cannot start shell: {error}"),
@@ -84,6 +115,22 @@ impl Tool for BashTool {
 }
 
 impl BashTool {
+    pub fn new(env: ToolEnv) -> BashTool {
+        let jobs = Arc::new(JobStore::new(env.cwd.clone()));
+        BashTool { env, jobs }
+    }
+
+    pub(crate) fn with_jobs(env: ToolEnv, jobs: Arc<JobStore>) -> BashTool {
+        BashTool { env, jobs }
+    }
+
+    fn requested_timeout_ms(&self, requested: Option<&Value>) -> Option<u64> {
+        let maximum = self.env.config.duration_ms_or("bash.timeout_max", 1_800_000).max(0) as u64;
+        requested
+            .and_then(Value::as_i64)
+            .map(|seconds| ((seconds.max(1) as u64) * 1000).min(maximum))
+    }
+
     fn timeout_ms(&self, requested: Option<&Value>) -> u64 {
         let default = self.env.config.duration_ms_or("bash.timeout", 120_000);
         let maximum = self.env.config.duration_ms_or("bash.timeout_max", 1_800_000);
@@ -135,13 +182,13 @@ impl BashTool {
         }
         drop(sender);
 
-        let mut collected: Vec<u8> = Vec::new();
+        let mut capture = ForegroundOutput::new(&self.env.cwd);
         let mut timed_out = false;
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         loop {
             match receiver.recv_timeout(Duration::from_millis(50)) {
                 Ok(bytes) => {
-                    collected.extend_from_slice(&bytes);
+                    capture.push(&bytes);
                     io.display(&bytes);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -159,10 +206,91 @@ impl BashTool {
                 break;
             }
         }
-        (
-            cap_output(&self.env, &crate::text::sanitize_utf8(&collected)),
-            timed_out,
-        )
+        (capture.finish(&self.env), timed_out)
+    }
+}
+
+/// Foreground output stays in memory up to a threshold, then spills to a
+/// session-owned file while retaining enough head and tail for the capped
+/// model result.
+const FOREGROUND_MEMORY_LIMIT: usize = 1024 * 1024;
+
+struct ForegroundOutput {
+    bytes: Vec<u8>,
+    spill: Option<(PathBuf, File)>,
+    spill_dir: PathBuf,
+}
+
+impl ForegroundOutput {
+    fn new(cwd: &std::path::Path) -> ForegroundOutput {
+        ForegroundOutput {
+            bytes: Vec::new(),
+            spill: None,
+            spill_dir: jobs_dir(cwd),
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8]) {
+        if let Some((_, file)) = &mut self.spill {
+            let _ = file.write_all(chunk);
+            return;
+        }
+        if self.bytes.len() + chunk.len() <= FOREGROUND_MEMORY_LIMIT {
+            self.bytes.extend_from_slice(chunk);
+            return;
+        }
+        let path = self
+            .spill_dir
+            .join(format!("bash-{}.log", uuid::Uuid::new_v4()));
+        let mut spilled = false;
+        if std::fs::create_dir_all(&self.spill_dir).is_ok() {
+            if let Ok(mut file) = OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .truncate(true)
+                .open(&path)
+            {
+                if file.write_all(&self.bytes).is_ok() && file.write_all(chunk).is_ok() {
+                    self.bytes.clear();
+                    self.spill = Some((path, file));
+                    spilled = true;
+                }
+            }
+        }
+        if !spilled {
+            // Keep memory bounded even if the spill file cannot be created.
+            self.bytes.extend_from_slice(chunk);
+            let limit = FOREGROUND_MEMORY_LIMIT * 2;
+            if self.bytes.len() > limit {
+                let excess = self.bytes.len() - limit;
+                self.bytes.drain(..excess);
+            }
+        }
+    }
+
+    fn finish(mut self, env: &ToolEnv) -> String {
+        let cap = env.config.size_or("tool_output_cap", 50 * 1024) as usize;
+        if let Some((path, mut file)) = self.spill.take() {
+            let _ = file.flush();
+            let length = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+            let take = length.min(cap as u64) as usize;
+            let mut head = vec![0u8; take];
+            let _ = file
+                .seek(SeekFrom::Start(0))
+                .and_then(|_| file.read_exact(&mut head));
+            let mut tail = vec![0u8; take];
+            let _ = file
+                .seek(SeekFrom::Start(length - take as u64))
+                .and_then(|_| file.read_exact(&mut tail));
+            let mut combined = head;
+            combined.extend_from_slice(b"\n...[truncated]\n...\n");
+            combined.extend_from_slice(&tail);
+            let text = crate::text::sanitize_utf8(&combined);
+            let capped = cap_output(env, &text);
+            return format!("{capped}\n[full output saved to {}]", path.display());
+        }
+        cap_output(env, &crate::text::sanitize_utf8(&self.bytes))
     }
 }
 
@@ -297,7 +425,7 @@ fn which_bash() -> Option<std::path::PathBuf> {
 }
 
 #[cfg(unix)]
-fn terminate_child(child: &mut std::process::Child) {
+pub(crate) fn terminate_child(child: &mut std::process::Child) {
     if let Ok(pid) = i32::try_from(child.id()) {
         // Negating the pid signals the whole process group created in spawn.
         unsafe {
@@ -329,7 +457,7 @@ mod tests {
     #[test]
     fn runs_echo_and_reports_status() {
         let _ = std::fs::create_dir_all(env().cwd);
-        let tool = BashTool { env: env() };
+        let tool = BashTool::new(env());
         let mut io = ToolIo::quiet();
         let output = tool.run(&serde_json::json!({"command": "echo hello"}), &mut io);
         assert_eq!(output.trim(), "hello");
@@ -347,7 +475,7 @@ mod tests {
         let _ = std::fs::create_dir_all(env().cwd);
         let mut env = env();
         env.config.set_run("bash.timeout", Some("1"));
-        let tool = BashTool { env };
+        let tool = BashTool::new(env);
         let mut io = ToolIo::quiet();
         let output = tool.run(
             &serde_json::json!({"command": "sleep 30; echo never"}),
@@ -375,7 +503,7 @@ mod tests {
 
     #[test]
     fn missing_command_argument() {
-        let tool = BashTool { env: env() };
+        let tool = BashTool::new(env());
         let mut io = ToolIo::quiet();
         let output = tool.run(&serde_json::json!({}), &mut io);
         assert!(output.starts_with("error:"));
