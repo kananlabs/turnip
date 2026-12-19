@@ -167,17 +167,6 @@ impl Item {
         matches!(self, Item::User { origin: ItemOrigin::None, .. })
     }
 
-    /// Base64 bytes and count of images carried by the item.
-    pub fn image_stats(&self) -> (usize, usize) {
-        let images = match self {
-            Item::User { images, .. } | Item::ToolResult { images, .. } => images,
-            _ => return (0, 0),
-        };
-        (
-            images.iter().map(|i| i.data_b64.len()).sum(),
-            images.len(),
-        )
-    }
 }
 
 /// Item kinds, for match ergonomics and display.
@@ -212,8 +201,8 @@ impl StreamUsage {
         Self::default()
     }
 
-    /// Add the fields of `other` where `self` reports none (a retried attempt
-    /// adds what the failed attempt already reported).
+    /// Fill fields `self` reports as `None` from `other` (a retried attempt's
+    /// partial report contributes only fields the final attempt omitted).
     pub fn absorb(&mut self, other: &StreamUsage) {
         macro_rules! add {
             ($f:ident) => {
@@ -262,8 +251,7 @@ pub struct TurnProvenance {
 }
 
 /// Accounting payload stored in a usage item. Costs are USD; `None` is
-/// unknown. The total prefers an exact provider-reported cost, with
-/// `cost_estimated` marking an estimate instead.
+/// unknown.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnUsage {
     pub usage: StreamUsage,
@@ -273,10 +261,6 @@ pub struct TurnUsage {
     pub provenance: TurnProvenance,
     #[serde(default, skip_serializing_if = "is_default_origin")]
     pub origin: ItemOrigin,
-    #[serde(default)]
-    pub cost_total: Option<f64>,
-    #[serde(default)]
-    pub cost_estimated: bool,
 }
 
 /// Keeping at most 20 images preserves Anthropic's larger per-image dimension
@@ -285,14 +269,41 @@ pub struct TurnUsage {
 pub const IMAGE_REQUEST_BASE64_BUDGET_BYTES: usize = 20 * 1024 * 1024;
 pub const IMAGE_REQUEST_MAX_COUNT: usize = 20;
 
-/// Total base64 bytes carried by the item list.
-pub fn items_image_base64_bytes(items: &[Item]) -> usize {
-    items.iter().map(|i| i.image_stats().0).sum()
-}
-
-/// Total image count carried by the item list.
-pub fn items_image_count(items: &[Item]) -> usize {
-    items.iter().map(|i| i.image_stats().1).sum()
+/// Whether each image carried by each item may be sent, keeping the newest
+/// images within the request budget. Disallowed images render as text
+/// placeholders. `image_input == false` disallows every image.
+pub fn image_keep_plan(items: &[Item], image_input: bool) -> Vec<Vec<bool>> {
+    let mut plan: Vec<Vec<bool>> = items
+        .iter()
+        .map(|item| match item {
+            Item::User { images, .. } | Item::ToolResult { images, .. } => {
+                vec![false; images.len()]
+            }
+            _ => Vec::new(),
+        })
+        .collect();
+    if !image_input {
+        return plan;
+    }
+    let mut count = 0usize;
+    let mut bytes = 0usize;
+    for (item_index, item) in items.iter().enumerate().rev() {
+        let images = match item {
+            Item::User { images, .. } | Item::ToolResult { images, .. } => images,
+            _ => continue,
+        };
+        for (image_index, image) in images.iter().enumerate().rev() {
+            let size = image.data_b64.len();
+            if count < IMAGE_REQUEST_MAX_COUNT
+                && bytes + size <= IMAGE_REQUEST_BASE64_BUDGET_BYTES
+            {
+                plan[item_index][image_index] = true;
+                count += 1;
+                bytes += size;
+            }
+        }
+    }
+    plan
 }
 
 /// Index of the newest compaction seed, or 0 when there is none. Compaction
@@ -309,14 +320,26 @@ pub fn items_context_floor(items: &[Item]) -> usize {
 /// before the next prompt's turn boundary, so the kept tail ends with its own
 /// response. Returns `items.len()` when nothing is cut.
 pub fn items_user_turn_cut(items: &[Item], keep_user_turns: usize) -> usize {
+    items_user_turn_cut_from(items, 0, keep_user_turns)
+}
+
+/// Like [`items_user_turn_cut`], counting only prompts at or after `start`.
+/// The cut never lands before `start`.
+pub fn items_user_turn_cut_from(
+    items: &[Item],
+    start: usize,
+    keep_user_turns: usize,
+) -> usize {
+    let start = start.min(items.len());
     let mut seen = 0;
-    for (index, item) in items.iter().enumerate() {
+    for (index, item) in items.iter().enumerate().skip(start) {
         if item.is_typed_prompt() {
             if seen == keep_user_turns {
                 // Cut before the boundary that precedes this prompt.
-                return items[..index]
+                return items[start..index]
                     .iter()
                     .rposition(|i| matches!(i, Item::Boundary))
+                    .map(|at| start + at)
                     .unwrap_or(index);
             }
             seen += 1;
@@ -328,6 +351,38 @@ pub fn items_user_turn_cut(items: &[Item], keep_user_turns: usize) -> usize {
 /// Number of typed user prompts in the item list.
 pub fn items_user_turn_count(items: &[Item]) -> usize {
     items.iter().filter(|i| i.is_typed_prompt()).count()
+}
+
+/// Sum usage across every usage footer, including retired turns and
+/// compaction requests.
+pub fn usage_totals<'a>(items: impl IntoIterator<Item = &'a Item>) -> StreamUsage {
+    let mut totals = StreamUsage::default();
+    for item in items {
+        let Item::Usage(usage) = item else {
+            continue;
+        };
+        let usage = &usage.usage;
+        totals.input_tokens = sum_opt(totals.input_tokens, usage.input_tokens);
+        totals.output_tokens = sum_opt(totals.output_tokens, usage.output_tokens);
+        totals.cached_tokens = sum_opt(totals.cached_tokens, usage.cached_tokens);
+        totals.cache_write_tokens =
+            sum_opt(totals.cache_write_tokens, usage.cache_write_tokens);
+        totals.cache_write_1h_tokens =
+            sum_opt(totals.cache_write_1h_tokens, usage.cache_write_1h_tokens);
+        totals.cost = match (totals.cost, usage.cost) {
+            (Some(a), Some(b)) => Some(a + b),
+            (a, b) => a.or(b),
+        };
+    }
+    totals
+}
+
+fn sum_opt(a: Option<i64>, b: Option<i64>) -> Option<i64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a + b),
+        (a, None) => a,
+        (None, b) => b,
+    }
 }
 
 /// One-line text replacement for an image part, when it cannot be attached.
@@ -390,6 +445,45 @@ mod tests {
             Item::user("again"),
         ];
         assert_eq!(items_context_floor(&items), 2);
+    }
+
+    #[test]
+    fn image_plan_keeps_newest_within_budget() {
+        let image = |len: usize| ItemImage {
+            mime: "image/png".into(),
+            data_b64: "a".repeat(len),
+            width: 1,
+            height: 1,
+        };
+        let items = vec![
+            Item::User {
+                text: "old".into(),
+                images: vec![image(4)],
+                origin: ItemOrigin::None,
+            },
+            Item::User {
+                text: "new".into(),
+                images: vec![image(4), image(4)],
+                origin: ItemOrigin::None,
+            },
+        ];
+        let plan = image_keep_plan(&items, true);
+        assert_eq!(plan, vec![vec![true], vec![true, true]]);
+        assert_eq!(
+            image_keep_plan(&items, false),
+            vec![vec![false], vec![false, false]]
+        );
+        let mut many = Vec::new();
+        for index in 0..IMAGE_REQUEST_MAX_COUNT + 1 {
+            many.push(Item::User {
+                text: index.to_string(),
+                images: vec![image(1)],
+                origin: ItemOrigin::None,
+            });
+        }
+        let plan = image_keep_plan(&many, true);
+        assert!(!plan[0][0]);
+        assert!(plan[IMAGE_REQUEST_MAX_COUNT][0]);
     }
 
     #[test]

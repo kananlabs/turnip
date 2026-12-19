@@ -194,9 +194,25 @@ impl Provider for HttpProvider {
     }
 
     fn model_info(&self, model: &str) -> Option<ModelInfo> {
-        self.cached_models()?
-            .into_iter()
-            .find(|info| info.id == model)
+        if let Some(models) = self.cached_models() {
+            return models.into_iter().find(|info| info.id == model);
+        }
+        // Fetch metadata on first need so headless and configured-model runs
+        // see context limits and capabilities without a picker side effect.
+        // A failed fetch is cached as an empty list so a request loop does
+        // not retry the metadata endpoint on every round trip.
+        let models = match self.list_models() {
+            Ok(models) => models,
+            Err(_) => {
+                if let Ok(mut guard) = self.models.lock() {
+                    if guard.is_none() {
+                        *guard = Some(Vec::new());
+                    }
+                }
+                return None;
+            }
+        };
+        models.into_iter().find(|info| info.id == model)
     }
 
     fn is_local(&self) -> bool {
@@ -221,29 +237,9 @@ impl Provider for HttpProvider {
         model: &str,
         observer: &mut dyn StreamObserver,
     ) -> Result<()> {
-        // Adapters keep a single mutable borrow of the observer while the
-        // transport drives them.
-        let effort_owned: Option<String> = match context.effort {
-            None => None,
-            Some(requested) => {
-                if self.endpoint.efforts.is_empty() {
-                    Some(requested.to_string())
-                } else {
-                    let set = crate::effort::EffortSet::from_iter(
-                        self.endpoint.efforts.iter().map(String::as_str),
-                    );
-                    set.clamp(requested).map(String::from)
-                }
-            }
-        };
-        let clamped = Context {
-            effort: effort_owned.as_deref(),
-            ..*context
-        };
-
         let mut body = match self.endpoint.api {
-            Api::ChatCompletions => chat::build_body(&clamped, model, &self.endpoint.chat),
-            Api::Messages => messages::build_body(&clamped, model, &self.endpoint.messages),
+            Api::ChatCompletions => chat::build_body(context, model, &self.endpoint.chat),
+            Api::Messages => messages::build_body(context, model, &self.endpoint.messages),
         };
         match self.endpoint.api {
             Api::ChatCompletions => {

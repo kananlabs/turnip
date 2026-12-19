@@ -1,7 +1,6 @@
 //! Conversation compaction: replace the history with a summarization seed
 //! so long conversations keep fitting the context window.
 
-use crate::config::Config;
 use crate::item::{Item, ItemOrigin, StreamUsage, TurnUsage};
 use crate::provider::{AbortSignal, Context, Provider, StreamEvent, StreamObserver};
 
@@ -22,13 +21,10 @@ the next response needs must appear in it.";
 pub fn run(
     session: &mut AgentSession,
     provider: &dyn Provider,
-    config: &Config,
     hooks: &mut dyn TurnHooks,
     signal: &AbortSignal,
     instructions: Option<&str>,
-    automatic: bool,
 ) -> Result<bool, String> {
-    let _ = automatic;
     let Some(model) = session.model.clone() else {
         return Err("no model selected".into());
     };
@@ -41,7 +37,7 @@ pub fn run(
     };
     let context = Context {
         system_prompt: Some(&system),
-        items: &session.items,
+        items: session.context_items(),
         tools: &[],
         effort: session.effort.as_deref(),
         image_input: false,
@@ -55,7 +51,6 @@ pub fn run(
         hooks,
         signal,
     };
-    let _ = config;
     let result = provider.stream(&context, &model, &mut collector);
     match result {
         Err(crate::CoreError::Aborted) => return Err("interrupted".into()),
@@ -70,18 +65,15 @@ pub fn run(
         return Err("the model returned an empty summary".into());
     }
 
-    // Everything before the seed is summarized away but stays in `retired`
-    // for accounting; the compaction footer records the summarization
-    // request's own usage, outside the conversation's window.
+    // Keep the summarized prefix in `items` (append-only for session
+    // persistence and accounting) and mark the new seed as the context
+    // floor; every request starts at the newest seed.
     let usage = collector.usage.unwrap_or_default();
-    session.retired.append(&mut session.items);
     session.items.push(Item::Usage(Box::new(TurnUsage {
         usage,
         elapsed_ms: 0,
         provenance: Default::default(),
         origin: ItemOrigin::Compaction,
-        cost_total: usage.cost,
-        cost_estimated: false,
     })));
     session.items.push(Item::User {
         text: format!(

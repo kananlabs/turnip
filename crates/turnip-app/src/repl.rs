@@ -6,13 +6,14 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use turnip_core::agent::{self, compact, TurnHooks, TurnOutcome};
-use turnip_core::item::{items_user_turn_cut, StreamUsage};
+use turnip_core::config::TriState;
+use turnip_core::item::{usage_totals, StreamUsage};
 use turnip_core::provider::{AbortSignal, Provider, ProviderDescriptor, StreamEvent};
 use turnip_core::session::{self, SessionLog};
 use turnip_core::tools::{ToolEnv, ToolRegistry};
 use turnip_core::{Config, AgentSession};
 
-use crate::bootstrap::App;
+use crate::bootstrap::{recording_enabled, App};
 use crate::term::{markdown, picker, LineEditor, LineStyle, StyledLine, Terminal, PROMPT};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -158,17 +159,17 @@ impl Repl {
         let cwd = app.cwd.clone();
         let config = app.config.clone();
         let history = session::history_read(&cwd);
-
-        let session = app.build_session(provider.as_ref());
+        let tools = ToolRegistry::new(ToolEnv {
+            cwd: cwd.clone(),
+            config: config.clone(),
+        });
+        let session = app.build_session(provider.as_ref(), &tools);
         let mut repl = Repl {
             terminal,
             editor: LineEditor::new(history),
             provider,
             session,
-            tools: ToolRegistry::new(ToolEnv {
-                cwd: cwd.clone(),
-                config: config.clone(),
-            }),
+            tools,
             config,
             cwd,
             session_log: app.session_log.take(),
@@ -189,7 +190,9 @@ impl Repl {
         // recording is on and nothing was resumed or forked. The file is
         // materialized lazily on the first recorded item, so an idle REPL
         // leaves no file behind.
-        if repl.session_log.is_none() && crate::oneshot::recording_enabled(&repl.config) {
+        if repl.session_log.is_none()
+            && recording_enabled(&repl.config, repl.provider.is_local())
+        {
             repl.session_log = SessionLog::open(
                 &repl.session.provider_id,
                 repl.session.model.as_deref(),
@@ -380,7 +383,9 @@ impl Repl {
             .as_deref()
             .map(|e| format!(" · {e}"))
             .unwrap_or_default();
-        let totals = App::usage_totals(&self.session.items);
+        let totals = usage_totals(
+            self.session.items.iter().chain(self.session.retired.iter()),
+        );
         let tokens = format_tokens(&totals);
         let left = format!("{} · {model}{effort}", self.session.provider_label);
         let right = if tokens.is_empty() {
@@ -413,12 +418,12 @@ impl Repl {
         if models.is_empty() {
             return Err("no models available".into());
         }
-        let mut sort = self.config.tristate_or("sort_models");
-        if sort.is_none() {
-            sort = Some(true);
-        }
+        let sort = !matches!(
+            self.config.tristate_or("sort_models"),
+            Some(TriState::Off)
+        );
         let mut models = models;
-        if sort == Some(true) {
+        if sort {
             models.sort_by(|a, b| turnip_core::model::compare_model_ids(&a.id, &b.id));
         }
         let items: Vec<picker::PickerItem> = models
@@ -440,9 +445,50 @@ impl Repl {
         Ok(())
     }
 
+    /// Build and activate a provider, resetting provider-bound settings when
+    /// the provider actually changes.
+    fn switch_provider(&mut self, descriptor: &ProviderDescriptor) -> bool {
+        let switched = self.session.provider_id != descriptor.id;
+        let transport = turnip_core::provider::registry::transport_from_config(&self.config);
+        let Some(built) =
+            turnip_core::provider::registry::build(&self.config, descriptor, transport)
+        else {
+            return false;
+        };
+        self.config.set_run("provider", Some(&descriptor.id));
+        if switched {
+            self.config.set_run("effort", None);
+        }
+        self.provider = built;
+        self.session.reconfigure(self.provider.as_ref(), &self.config);
+        self.config.set_run("model", self.session.model.as_deref());
+        self.config.set_run("effort", self.session.effort.as_deref());
+        true
+    }
+
+    /// Apply a saved setting to live REPL state that caches derived values.
+    fn apply_config_change(&mut self, key: &str) {
+        match key {
+            "markdown" => self.markdown = self.config.bool_or("markdown", true),
+            "show_reasoning" => {
+                self.show_reasoning = self.config.bool_or("show_reasoning", false)
+            }
+            "system_prompt" | "system_prompt_append" | "no_agents_md" => {
+                self.session
+                    .rebuild_system_prompt(&self.config, &self.cwd);
+            }
+            "tool_output_cap" | "bash.timeout" | "bash.timeout_max" | "bash.shell" => {
+                self.tools = ToolRegistry::new(ToolEnv {
+                    cwd: self.cwd.clone(),
+                    config: self.config.clone(),
+                });
+            }
+            _ => {}
+        }
+    }
+
     fn set_model(&mut self, model: Option<String>) {
-        self.session.model = model.clone();
-        self.session.model_label = model.as_deref().map(|m| self.provider.model_label(m));
+        self.session.set_model(self.provider.as_ref(), model.clone());
         if let Some(model) = &model {
             self.config.set_run("model", Some(model));
         }
@@ -598,25 +644,18 @@ impl Repl {
         let Some(descriptor) = descriptor else {
             return;
         };
-        self.config.set_run("provider", Some(&descriptor.id));
-        let transport = turnip_core::provider::registry::transport_from_config(&self.config);
-        let Some(built) =
-            turnip_core::provider::registry::build(&self.config, &descriptor, transport)
-        else {
+        if !self.switch_provider(&descriptor) {
             self.push_line(StyledLine::styled(
                 format!("cannot construct provider '{}'", descriptor.id),
                 LineStyle { error: true, ..Default::default() },
             ));
             return;
-        };
-        self.provider = built;
-        self.session.reconfigure(self.provider.as_ref(), &self.config);
+        }
         if self.session.model.is_none() {
             if self.provider.is_local() {
                 if let Ok(models) = self.provider.list_models() {
                     if let Some(first) = models.first() {
-                        self.config.set_run("model", Some(&first.id));
-                        self.session.reconfigure(self.provider.as_ref(), &self.config);
+                        self.set_model(Some(first.id.clone()));
                     }
                 }
             }
@@ -650,21 +689,25 @@ impl Repl {
 
     fn cmd_effort(&mut self, rest: &str) {
         let model = self.session.model.clone().unwrap_or_default();
-        let mut levels = self.provider.list_efforts(&model);
+        let levels = self.provider.list_efforts(&model);
         if rest.is_empty() {
             if levels.is_empty() {
                 self.push_note("this provider takes no reasoning effort");
                 return;
             }
-            let items: Vec<picker::PickerItem> = levels
+            let mut items: Vec<picker::PickerItem> = levels
                 .iter()
-                .chain(std::iter::once(&"off".to_string()))
                 .map(|level| picker::PickerItem {
                     id: level.clone(),
                     label: level.clone(),
                     detail: None,
                 })
                 .collect();
+            items.push(picker::PickerItem {
+                id: "off".into(),
+                label: "off".into(),
+                detail: None,
+            });
             let Some(choice) = picker::pick(&mut self.terminal, "Reasoning effort", items, "")
                 .ok()
                 .flatten()
@@ -674,15 +717,26 @@ impl Repl {
             self.set_effort(if choice == "off" { None } else { Some(choice) });
         } else if rest == "off" {
             self.set_effort(None);
+        } else if levels.is_empty() {
+            self.push_note("this provider takes no reasoning effort");
         } else {
-            levels.clear();
-            levels.push(rest.to_string());
-            self.set_effort(Some(rest.to_string()));
+            let set = turnip_core::effort::EffortSet::from_iter(
+                levels.iter().map(String::as_str),
+            );
+            match set.clamp(rest) {
+                Some(level) => self.set_effort(Some(level.to_string())),
+                None => self.push_line(StyledLine::styled(
+                    format!("unknown effort '{rest}' — accepted: {}", levels.join(", ")),
+                    LineStyle { error: true, ..Default::default() },
+                )),
+            }
         }
     }
 
     fn set_effort(&mut self, effort: Option<String>) {
         self.session.effort = effort;
+        self.config
+            .set_run("effort", self.session.effort.as_deref());
         let _ = self.config.persist_selection(
             &self.session.provider_id,
             self.session.model.as_deref(),
@@ -708,6 +762,7 @@ impl Repl {
             log.reset(
                 Some(&self.session.provider_id),
                 self.session.model.as_deref(),
+                self.session.model_label.as_deref(),
                 self.session.effort.as_deref(),
             );
         }
@@ -721,12 +776,12 @@ impl Repl {
         let result = {
             let Repl {
                 provider,
-                config,
                 signal,
                 session,
                 terminal,
                 editor,
                 state,
+                queued_prompt,
                 ..
             } = self;
             let mut renderer = TurnRenderer {
@@ -734,18 +789,16 @@ impl Repl {
                 editor,
                 state,
                 signal,
-                queued_prompt: &mut None,
+                queued_prompt,
                 markdown,
                 show_reasoning,
             };
             compact::run(
                 session,
                 provider.as_ref(),
-                config,
                 &mut renderer,
                 signal,
                 instructions,
-                false,
             )
         };
         match result {
@@ -772,7 +825,7 @@ impl Repl {
             return;
         }
         let keep = count - undo_count;
-        let cut = items_user_turn_cut(&self.session.items, keep);
+        let cut = self.session.user_turn_cut(keep);
         if cut >= self.session.items.len() {
             self.push_note("nothing to undo");
             return;
@@ -842,7 +895,32 @@ impl Repl {
         self.session.retired = loaded.retired;
         self.session.worked_ms = loaded.worked_ms;
         self.session.last_user_turn_ms = loaded.last_user_turn_ms;
-        self.session.session_id = loaded.meta.id.clone();
+        let meta = loaded.meta.clone();
+        if let Some(provider_id) = meta.provider.as_deref() {
+            if provider_id != self.session.provider_id {
+                match turnip_core::provider::registry::find(&self.config, provider_id) {
+                    Some(descriptor) => {
+                        if !self.switch_provider(&descriptor) {
+                            self.push_line(StyledLine::styled(
+                                format!("cannot construct provider '{provider_id}'"),
+                                LineStyle { error: true, ..Default::default() },
+                            ));
+                            return;
+                        }
+                    }
+                    None => self.push_note(&format!(
+                        "session provider '{provider_id}' is not configured; keeping {}",
+                        self.session.provider_id
+                    )),
+                }
+            }
+        }
+        if let Some(model) = meta.model.clone() {
+            self.set_model(Some(model));
+        }
+        self.session.effort = meta.effort.clone();
+        self.config.set_run("effort", self.session.effort.as_deref());
+        self.session.session_id = meta.id.clone();
         self.session_log = SessionLog::resume(
             &path,
             &self.session.provider_id,
@@ -850,6 +928,11 @@ impl Repl {
             self.session.model_label.as_deref(),
             self.session.effort.as_deref(),
             self.session.items.len(),
+        );
+        let _ = self.config.persist_selection(
+            &self.session.provider_id,
+            self.session.model.as_deref(),
+            self.session.effort.as_deref(),
         );
         self.push_note(&format!(
             "resumed {} ({} user turn(s))",
@@ -892,7 +975,9 @@ impl Repl {
     }
 
     fn cmd_usage(&mut self) {
-        let totals = App::usage_totals(&self.session.items);
+        let totals = usage_totals(
+            self.session.items.iter().chain(self.session.retired.iter()),
+        );
         let turns = self.session.user_turn_count();
         let worked = turnip_core::text::format_elapsed(self.session.worked_ms);
         let mut lines = vec![
@@ -977,6 +1062,7 @@ impl Repl {
                 match self.config.persist(key, Some(value)) {
                     Ok(()) => {
                         self.config.set_run(key, None);
+                        self.apply_config_change(key);
                         self.push_note(&format!("{key} = {value} (saved)"));
                     }
                     Err(error) => self.push_line(StyledLine::styled(
@@ -1372,8 +1458,11 @@ impl<'a> TurnHooks for TurnRenderer<'a> {
             tool.output.push_str(&String::from_utf8_lossy(bytes));
             let cap = 8000;
             if tool.output.len() > cap * 2 {
-                let start = tool.output.len() - cap;
-                tool.output = tool.output[start..].to_string();
+                let mut start = tool.output.len() - cap;
+                while start < tool.output.len() && !tool.output.is_char_boundary(start) {
+                    start += 1;
+                }
+                tool.output.drain(..start);
             }
         }
     }
@@ -1492,17 +1581,11 @@ fn expand_mentions(prompt: &str, cwd: &Path) -> String {
             .chars()
             .take_while(|c| !c.is_whitespace() && *c != '"' && *c != '\'')
             .collect();
-        let home = std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(std::path::PathBuf::from);
+        let home = turnip_core::tools::home_dir();
         let resolved = if mention == "~" {
             home
-        } else if let Some(home) = home.clone() {
-            if let Some(rest) = mention.strip_prefix("~/") {
-                Some(home.join(rest))
-            } else {
-                Some(cwd.join(&mention))
-            }
+        } else if let Some(rest) = mention.strip_prefix("~/") {
+            home.map(|home| home.join(rest))
         } else {
             Some(cwd.join(&mention))
         };

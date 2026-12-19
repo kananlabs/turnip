@@ -4,11 +4,20 @@
 
 use std::path::PathBuf;
 
-use turnip_core::config::Config;
-use turnip_core::item::Item;
+use turnip_core::config::{Config, TriState};
 use turnip_core::provider::{self, Provider, ProviderDescriptor};
 use turnip_core::session::{self, SessionLoaded, SessionLog, SessionMeta};
+use turnip_core::tools::ToolRegistry;
 use turnip_core::AgentSession;
+
+/// Whether session recording is on for this run (`no_session` policy).
+pub fn recording_enabled(config: &Config, is_local: bool) -> bool {
+    match config.tristate_or("no_session") {
+        Some(TriState::On) => false,
+        Some(TriState::Off) => true,
+        Some(TriState::Auto) | None => !is_local,
+    }
+}
 
 /// Everything the frontends need, assembled by [`App::bootstrap`].
 pub struct App {
@@ -214,9 +223,15 @@ impl App {
         Ok(())
     }
 
-    /// Build the agent session against `provider`.
-    pub fn build_session(&self, provider: &dyn Provider) -> AgentSession {
-        let mut session = AgentSession::new(provider, &self.config, self.raw);
+    /// Build the agent session against `provider`, advertising `tools`.
+    pub fn build_session(&self, provider: &dyn Provider, tools: &ToolRegistry) -> AgentSession {
+        let mut session = AgentSession::new(
+            provider,
+            &self.config,
+            tools.defs(),
+            self.raw,
+            &self.cwd,
+        );
         if let Some(loaded) = &self.loaded {
             session.items = loaded.items.clone();
             session.retired = loaded.retired.clone();
@@ -238,26 +253,21 @@ impl App {
         let entries = session::list(&self.cwd);
         entries.first().map(|entry| entry.path.clone())
     }
+}
 
-    /// Sum of usage recorded in the session items so far.
-    pub fn usage_totals(items: &[Item]) -> turnip_core::item::StreamUsage {
-        let mut totals = turnip_core::item::StreamUsage::default();
-        for item in items {
-            if let Item::Usage(usage) = item {
-                totals.input_tokens = match (totals.input_tokens, usage.usage.input_tokens) {
-                    (Some(a), Some(b)) => Some(a + b),
-                    (a, b) => a.or(b),
-                };
-                totals.output_tokens = match (totals.output_tokens, usage.usage.output_tokens) {
-                    (Some(a), Some(b)) => Some(a + b),
-                    (a, b) => a.or(b),
-                };
-                totals.cost = match (totals.cost, usage.usage.cost) {
-                    (Some(a), Some(b)) => Some(a + b),
-                    (a, b) => a.or(b),
-                };
-            }
-        }
-        totals
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_session_policy_honors_auto_and_overrides() {
+        let mut config = Config::default();
+        // Default is auto: record remotely, skip local providers.
+        assert!(recording_enabled(&config, false));
+        assert!(!recording_enabled(&config, true));
+        config.set_run("no_session", Some("off"));
+        assert!(recording_enabled(&config, true));
+        config.set_run("no_session", Some("on"));
+        assert!(!recording_enabled(&config, false));
     }
 }

@@ -1,7 +1,5 @@
 //! Text and formatting utilities shared by tools, sessions, and rendering.
 
-use std::io::Read;
-
 /// Replace invalid UTF-8 and problematic control characters so terminal
 /// output and model context stay well formed. ANSI escape sequences are
 /// removed whole (a lone stripped ESC would leave their text behind, and a
@@ -200,36 +198,11 @@ pub fn diff_counts(diff: &str) -> (usize, usize) {
     (added, removed)
 }
 
-/// Read up to `limit` bytes from a reader, or return an error when it
-/// overflows. Used to reject oversized files before they reach memory.
-pub fn read_bounded(mut reader: impl Read, limit: u64) -> std::io::Result<Vec<u8>> {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 64 * 1024];
-    loop {
-        let n = reader.read(&mut chunk)?;
-        if n == 0 {
-            return Ok(buf);
-        }
-        if buf.len() as u64 + n as u64 > limit {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::FileTooLarge,
-                "file exceeds size limit",
-            ));
-        }
-        buf.extend_from_slice(&chunk[..n]);
-    }
-}
-
 /// First line of a prompt for session labels, capped to `max_columns`.
 pub fn prompt_summary(text: &str, max_columns: usize) -> String {
     let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
     let flat = first.replace('\t', " ");
     truncate_columns(flat.trim(), max_columns)
-}
-
-/// Sort helper: newest-first by (seconds, nanoseconds).
-pub fn newest_first_cmp(a_secs: i64, a_nanos: i64, b_secs: i64, b_nanos: i64) -> std::cmp::Ordering {
-    (a_secs, a_nanos).cmp(&(b_secs, b_nanos)).reverse()
 }
 
 /// Format an elapsed duration compactly: `1.2s`, `3m41s`, `2h05m`.

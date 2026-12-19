@@ -12,9 +12,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 
-use crate::item::{items_user_turn_cut, Item};
+use crate::item::{items_user_turn_cut, Item, ItemOrigin};
 use crate::{CoreError, Result};
 
 /// FNV-1a over the cwd: the bucket name grouping one working directory's
@@ -50,13 +50,94 @@ pub struct SessionMeta {
     pub effort: Option<String>,
 }
 
-/// The file's own view of a selection at a point in time.
-#[derive(Debug, Clone, Default)]
-struct Selection {
+/// Header record written as the first line of every session file.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct SessionHeader {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    timestamp: String,
+    #[serde(default)]
+    cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    forked_from: Option<String>,
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    model_label: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
+}
+
+/// Selection record written immediately before an item after a switch.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct SelectionRecord {
     provider: Option<String>,
     model: Option<String>,
     model_label: Option<String>,
     effort: Option<String>,
+}
+
+/// `/undo` cut record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct UndoRecord {
+    keep_user_turns: usize,
+    new_item_count: usize,
+}
+
+/// Completed user-turn timing record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct UserTurnRecord {
+    elapsed_ms: i64,
+}
+
+/// Control records in a session file, tagged by `type`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum LogRecord {
+    Session(SessionHeader),
+    Selection(SelectionRecord),
+    Undo(UndoRecord),
+    UserTurn(UserTurnRecord),
+}
+
+enum ParsedRecord {
+    Control(LogRecord),
+    Item(Item),
+}
+
+fn parse_record(value: Value) -> Option<ParsedRecord> {
+    let kind = value.get("type").and_then(Value::as_str)?;
+    match kind {
+        "session" | "selection" | "undo" | "user_turn" => {
+            serde_json::from_value::<LogRecord>(value)
+                .ok()
+                .map(ParsedRecord::Control)
+        }
+        _ => serde_json::from_value::<Item>(value)
+            .ok()
+            .map(ParsedRecord::Item),
+    }
+}
+
+fn write_record<W: Write, T: Serialize>(writer: &mut W, record: &T) {
+    if let Ok(line) = serde_json::to_string(record) {
+        let _ = writeln!(writer, "{line}");
+    }
+}
+
+fn read_header_id(path: &Path) -> Option<String> {
+    let file = File::open(path).ok()?;
+    let line = BufReader::new(file).lines().next()?.ok()?;
+    let value = serde_json::from_str::<Value>(&line).ok()?;
+    match parse_record(value)? {
+        ParsedRecord::Control(LogRecord::Session(header)) if !header.id.is_empty() => {
+            Some(header.id)
+        }
+        _ => None,
+    }
 }
 
 /// Everything a session file says about its conversation.
@@ -98,7 +179,7 @@ pub struct SessionLog {
     /// Number of items already represented in the file.
     written: usize,
     /// Selection staged to be written before the next item.
-    pending: Option<Selection>,
+    pending: Option<SelectionRecord>,
     pub meta: SessionMeta,
     header_written: bool,
 }
@@ -147,10 +228,11 @@ impl SessionLog {
     ) -> Option<SessionLog> {
         let file = OpenOptions::new().append(true).open(path).ok()?;
         let meta = SessionMeta {
-            id: path
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            id: read_header_id(path).unwrap_or_else(|| {
+                path.file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            }),
             cwd: String::new(),
             provider: Some(provider.to_string()),
             model: model.map(String::from),
@@ -189,17 +271,17 @@ impl SessionLog {
                 .ok();
         }
         if let Some(file) = &mut self.file {
-            let header = json!({
-                "type": "session",
-                "id": self.meta.id,
-                "timestamp": file_timestamp_now(),
-                "cwd": self.meta.cwd,
-                "provider": self.meta.provider,
-                "model": self.meta.model,
-                "model_label": self.meta.model_label,
-                "effort": self.meta.effort,
-            });
-            let _ = writeln!(file, "{}", header);
+            let header = SessionHeader {
+                id: self.meta.id.clone(),
+                timestamp: file_timestamp_now(),
+                cwd: self.meta.cwd.clone(),
+                forked_from: None,
+                provider: self.meta.provider.clone(),
+                model: self.meta.model.clone(),
+                model_label: self.meta.model_label.clone(),
+                effort: self.meta.effort.clone(),
+            };
+            write_record(file, &LogRecord::Session(header));
         }
     }
 
@@ -214,7 +296,7 @@ impl SessionLog {
         }
         if let Some(file) = &mut self.file {
             for item in &items[self.written..] {
-                let _ = writeln!(file, "{}", serde_json::to_string(item).unwrap_or_default());
+                write_record(file, item);
             }
         }
         self.written = items.len();
@@ -230,7 +312,7 @@ impl SessionLog {
         model_label: Option<&str>,
         effort: Option<&str>,
     ) {
-        self.pending = Some(Selection {
+        self.pending = Some(SelectionRecord {
             provider: provider.map(String::from),
             model: model.map(String::from),
             model_label: model_label.map(String::from),
@@ -244,16 +326,9 @@ impl SessionLog {
         self.pending = None;
     }
 
-    fn write_selection(&mut self, selection: &Selection) {
+    fn write_selection(&mut self, selection: &SelectionRecord) {
         if let Some(file) = &mut self.file {
-            let record = json!({
-                "type": "selection",
-                "provider": selection.provider,
-                "model": selection.model,
-                "model_label": selection.model_label,
-                "effort": selection.effort,
-            });
-            let _ = writeln!(file, "{}", record);
+            write_record(file, &LogRecord::Selection(selection.clone()));
         }
     }
 
@@ -266,12 +341,11 @@ impl SessionLog {
             return Ok(());
         }
         if let Some(file) = &mut self.file {
-            let record = json!({
-                "type": "undo",
-                "keep_user_turns": keep_user_turns,
-                "new_item_count": new_item_count,
+            let record = LogRecord::Undo(UndoRecord {
+                keep_user_turns,
+                new_item_count,
             });
-            writeln!(file, "{}", record)?;
+            writeln!(file, "{}", serde_json::to_string(&record)?)?;
         }
         self.written = new_item_count;
         Ok(())
@@ -280,14 +354,19 @@ impl SessionLog {
     /// Record the wall time of a completed user turn.
     pub fn user_turn(&mut self, elapsed_ms: i64) {
         if let Some(file) = &mut self.file {
-            let record = json!({ "type": "user_turn", "elapsed_ms": elapsed_ms });
-            let _ = writeln!(file, "{}", record);
+            write_record(file, &LogRecord::UserTurn(UserTurnRecord { elapsed_ms }));
         }
     }
 
     /// Close the current file and prepare a lazily materialized session with
     /// a fresh identity.
-    pub fn reset(&mut self, provider: Option<&str>, model: Option<&str>, effort: Option<&str>) {
+    pub fn reset(
+        &mut self,
+        provider: Option<&str>,
+        model: Option<&str>,
+        model_label: Option<&str>,
+        effort: Option<&str>,
+    ) {
         self.file = None;
         self.header_written = false;
         self.written = 0;
@@ -300,6 +379,7 @@ impl SessionLog {
         }
         self.meta.provider = provider.map(String::from);
         self.meta.model = model.map(String::from);
+        self.meta.model_label = model_label.map(String::from);
         self.meta.effort = effort.map(String::from);
     }
 
@@ -316,6 +396,21 @@ impl SessionLog {
             let _ = file.flush();
         }
     }
+}
+
+/// The JSON header record for `meta`, in the same schema as session files.
+pub fn header_json(meta: &SessionMeta, forked_from: Option<&str>) -> Value {
+    let header = SessionHeader {
+        id: meta.id.clone(),
+        timestamp: file_timestamp_now(),
+        cwd: meta.cwd.clone(),
+        forked_from: forked_from.map(String::from),
+        provider: meta.provider.clone(),
+        model: meta.model.clone(),
+        model_label: meta.model_label.clone(),
+        effort: meta.effort.clone(),
+    };
+    serde_json::to_value(LogRecord::Session(header)).unwrap_or(Value::Null)
 }
 
 /// Load the whole file: items, retired items, timing, and metadata. Invalid
@@ -337,69 +432,40 @@ pub fn load_all(path: &Path) -> Result<SessionLoaded> {
         let Ok(value) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
-        let record_type = value.get("type").and_then(Value::as_str).unwrap_or_default();
-        match record_type {
-            "session" => {
+        match parse_record(value) {
+            Some(ParsedRecord::Control(LogRecord::Session(header))) => {
                 loaded.meta = SessionMeta {
-                    id: value
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .into(),
-                    cwd: value
-                        .get("cwd")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .into(),
-                    provider: value.get("provider").and_then(Value::as_str).map(String::from),
-                    model: value.get("model").and_then(Value::as_str).map(String::from),
-                    model_label: value
-                        .get("model_label")
-                        .and_then(Value::as_str)
-                        .map(String::from),
-                    effort: value.get("effort").and_then(Value::as_str).map(String::from),
+                    id: header.id,
+                    cwd: header.cwd,
+                    provider: header.provider,
+                    model: header.model,
+                    model_label: header.model_label,
+                    effort: header.effort,
                 };
                 wrote_meta = true;
             }
-            "selection" => {
-                // A selection record replaces the header's.
-                if let Some(provider) = value.get("provider").and_then(Value::as_str) {
-                    loaded.meta.provider = Some(provider.into());
-                }
-                loaded.meta.model = value
-                    .get("model")
-                    .and_then(Value::as_str)
-                    .map(String::from)
-                    .or_else(|| loaded.meta.model.clone());
-                loaded.meta.model_label = value
-                    .get("model_label")
-                    .and_then(Value::as_str)
-                    .map(String::from)
-                    .or_else(|| loaded.meta.model_label.clone());
-                loaded.meta.effort = value
-                    .get("effort")
-                    .and_then(Value::as_str)
-                    .map(String::from)
-                    .or_else(|| loaded.meta.effort.clone());
+            Some(ParsedRecord::Control(LogRecord::Selection(selection))) => {
+                // A selection record replaces the header's, including clears.
+                loaded.meta.provider = selection.provider;
+                loaded.meta.model = selection.model;
+                loaded.meta.model_label = selection.model_label;
+                loaded.meta.effort = selection.effort;
             }
-            "undo" => {
-                let keep = value
-                    .get("keep_user_turns")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0) as usize;
-                let cut = items_user_turn_cut(&loaded.items, keep);
+            Some(ParsedRecord::Control(LogRecord::Undo(undo))) => {
+                let cut = if undo.new_item_count <= loaded.items.len() {
+                    undo.new_item_count
+                } else {
+                    items_user_turn_cut(&loaded.items, undo.keep_user_turns)
+                };
                 loaded.retired.extend(loaded.items.drain(cut..));
                 loaded.last_user_turn_ms = -1;
             }
-            "user_turn" => {
-                let elapsed = value.get("elapsed_ms").and_then(Value::as_i64).unwrap_or(0);
-                loaded.worked_ms += elapsed;
-                loaded.last_user_turn_ms = elapsed;
+            Some(ParsedRecord::Control(LogRecord::UserTurn(turn))) => {
+                loaded.worked_ms += turn.elapsed_ms;
+                loaded.last_user_turn_ms = turn.elapsed_ms;
             }
-            _ => match serde_json::from_value::<Item>(value) {
-                Ok(item) => loaded.items.push(item),
-                Err(_) => continue,
-            },
+            Some(ParsedRecord::Item(item)) => loaded.items.push(item),
+            None => continue,
         }
     }
     if !wrote_meta {
@@ -418,10 +484,21 @@ fn retire_incomplete_tail(items: &mut Vec<Item>, retired: &mut Vec<Item>) {
     let has_result = |items: &[Item], id: &str| {
         items.iter().any(|i| matches!(i, Item::ToolResult { call_id, .. } if call_id == id))
     };
-    while matches!(items.last(), Some(Item::ToolCall { call_id, .. }) if !has_result(items, call_id))
-    {
+    loop {
+        let incomplete = matches!(
+            items.last(),
+            Some(Item::ToolCall { call_id, .. }) if !has_result(items, call_id)
+        );
+        if !incomplete {
+            break;
+        }
         if let Some(item) = items.pop() {
             retired.push(item);
+        }
+        while matches!(items.last(), Some(Item::Reasoning { .. })) {
+            if let Some(item) = items.pop() {
+                retired.push(item);
+            }
         }
     }
 }
@@ -440,18 +517,23 @@ pub fn fork_file(
     let id = uuid::Uuid::new_v4().to_string();
     let path = dir.join(format!("{}-{id}.jsonl", file_timestamp_now()));
     let mut file = File::create(&path)?;
-    let header = json!({
-        "type": "session",
-        "id": id,
-        "timestamp": file_timestamp_now(),
-        "cwd": selection.cwd,
-        "forked_from": source_path.file_stem().map(|s| s.to_string_lossy().into_owned()),
-        "provider": selection.provider,
-        "model": selection.model,
-        "model_label": selection.model_label,
-        "effort": selection.effort,
-    });
-    writeln!(file, "{}", header)?;
+    let header = SessionHeader {
+        id: id.clone(),
+        timestamp: file_timestamp_now(),
+        cwd: selection.cwd.clone(),
+        forked_from: source_path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned()),
+        provider: selection.provider.clone(),
+        model: selection.model.clone(),
+        model_label: selection.model_label.clone(),
+        effort: selection.effort.clone(),
+    };
+    writeln!(
+        file,
+        "{}",
+        serde_json::to_string(&LogRecord::Session(header))?
+    )?;
     for item in items {
         writeln!(file, "{}", serde_json::to_string(item)?)?;
     }
@@ -520,31 +602,25 @@ pub fn label_read(entry: &mut SessionEntry, max_cells: usize) {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        match value.get("type").and_then(Value::as_str).unwrap_or_default() {
-            "session" | "selection" => {
-                entry.label.provider = value
-                    .get("provider")
-                    .and_then(Value::as_str)
-                    .map(String::from)
-                    .or_else(|| entry.label.provider.clone());
-                entry.label.model = value
-                    .get("model_label")
-                    .or_else(|| value.get("model"))
-                    .and_then(Value::as_str)
-                    .map(String::from)
-                    .or_else(|| entry.label.model.clone());
-                entry.label.effort = value
-                    .get("effort")
-                    .and_then(Value::as_str)
-                    .map(String::from)
-                    .or_else(|| entry.label.effort.clone());
+        match parse_record(value) {
+            Some(ParsedRecord::Control(LogRecord::Session(header))) => {
+                entry.label.provider = header.provider;
+                entry.label.model = header.model_label.or(header.model);
+                entry.label.effort = header.effort;
             }
-            "user" => {
-                if let Some(text) = value.get("text").and_then(Value::as_str) {
-                    let summary = crate::text::prompt_summary(text, max_cells);
-                    if entry.label.prompt.is_none() && !summary.is_empty() {
-                        entry.label.prompt = Some(summary);
-                    }
+            Some(ParsedRecord::Control(LogRecord::Selection(selection))) => {
+                entry.label.provider = selection.provider;
+                entry.label.model = selection.model_label.or(selection.model);
+                entry.label.effort = selection.effort;
+            }
+            Some(ParsedRecord::Item(Item::User {
+                text,
+                origin: ItemOrigin::None,
+                ..
+            })) => {
+                let summary = crate::text::prompt_summary(&text, max_cells);
+                if entry.label.prompt.is_none() && !summary.is_empty() {
+                    entry.label.prompt = Some(summary);
                 }
             }
             _ => {}
@@ -768,6 +844,25 @@ mod tests {
         retire_incomplete_tail(&mut items, &mut retired);
         assert_eq!(items.len(), 3);
         assert_eq!(retired.len(), 1);
+    }
+
+    #[test]
+    fn selection_clears_nullable_fields() {
+        let dir = std::env::temp_dir().join(format!("turnip-session-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("20250101T000000Z-00000000-0000-0000-0000-000000000001.jsonl");
+        let mut log = SessionLog::open("openai", Some("gpt"), Some("GPT"), Some("high")).unwrap();
+        log.path = path.clone();
+        log.meta.cwd = dir.to_string_lossy().into_owned();
+        log.begin();
+        log.set_meta(Some("anthropic"), None, None, None);
+        log.append(&[Item::user("hello")]);
+        log.flush();
+        let loaded = load_all(&path).unwrap();
+        assert_eq!(loaded.meta.provider.as_deref(), Some("anthropic"));
+        assert_eq!(loaded.meta.model, None);
+        assert_eq!(loaded.meta.effort, None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

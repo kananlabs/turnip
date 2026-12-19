@@ -35,7 +35,7 @@ pub fn sniff(data: &[u8]) -> Option<SniffedImage> {
             });
         }
     }
-    if data.starts_with(b"RIFF") && data[8..12] == *b"WEBP" {
+    if data.len() >= 12 && data.starts_with(b"RIFF") && &data[8..12] == b"WEBP" {
         return sniff_webp(data);
     }
     if data[0] == 0xFF && data[1] == 0xD8 {
@@ -45,6 +45,9 @@ pub fn sniff(data: &[u8]) -> Option<SniffedImage> {
 }
 
 fn sniff_webp(data: &[u8]) -> Option<SniffedImage> {
+    if data.len() < 16 {
+        return None;
+    }
     match &data[12..16] {
         b"VP8X" if data.len() >= 30 => Some(SniffedImage {
             mime: "image/webp",
@@ -112,6 +115,12 @@ fn sniff_jpeg(data: &[u8]) -> Option<SniffedImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_riff_does_not_panic() {
+        assert!(sniff(b"RIFF\0\0\0\0").is_none());
+        assert!(sniff(b"RIFF\0\0\0\0WEBP").is_none());
+    }
 
     #[test]
     fn sniffs_png() {

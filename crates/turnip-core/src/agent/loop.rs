@@ -9,7 +9,7 @@ use crate::provider::{AbortSignal, Provider, StreamEvent, StreamObserver};
 use crate::tools::{ToolIo, ToolRegistry, ToolSink};
 
 use super::compact;
-use super::turn::{PendingCall, TurnAssembly};
+use super::turn::{PendingCall, SealedTurn, TurnAssembly};
 use super::AgentSession;
 
 /// Why a turn stopped.
@@ -40,7 +40,8 @@ pub trait TurnHooks {
     fn on_tool_output(&mut self, _bytes: &[u8]) {}
     /// Display-only note for the tool call (e.g. a diff preview).
     fn on_tool_note(&mut self, _text: &str) {}
-    /// A tool finished; `output` is its model-facing result.
+    /// A tool finished; `output` is its user-facing result. Any model-only
+    /// trailing annotation has already been omitted.
     fn on_tool_end(&mut self, _call: &PendingCallView, _output: &str) {}
     /// Pump UI events while the turn waits. Return false to interrupt.
     fn tick(&mut self) -> bool {
@@ -100,7 +101,6 @@ fn round_trip_loop(
         // context window, so the model keeps answering instead of failing.
         if config.bool_or("compact.auto", true) && round == 0 {
             if let Err(error) = maybe_autocompact(session, provider, config, hooks, signal) {
-                hooks.on_compaction(false);
                 return TurnOutcome::Error(error);
             }
         }
@@ -109,6 +109,10 @@ fn round_trip_loop(
         round += 1;
         let mut assembly = TurnAssembly::new();
         let stream_started = Instant::now();
+        let image_input = provider
+            .model_info(model)
+            .map(|info| info.image_input.permits())
+            .unwrap_or(true);
 
         let result = {
             let mut sink = TurnSink {
@@ -118,94 +122,83 @@ fn round_trip_loop(
                 model,
                 signal,
             };
-            provider.stream(&session.context(), model, &mut sink)
+            provider.stream(&session.context(provider), model, &mut sink)
         };
-        {
-            match result {
-                Err(crate::CoreError::Aborted) => {
-                    let elapsed = stream_started.elapsed().as_millis() as i64;
-                    assembly.abort_repair();
-                    let sealed = assembly.seal();
-                    session.absorb(sealed);
-                    if let Some(usage) = assembly.usage.as_ref() {
-                        session.add_turn_usage(usage, elapsed, None, None, ItemOrigin::None);
-                    }
-                    session.mark_interrupt();
-                    return TurnOutcome::Interrupted;
-                }
-                Err(error) => {
-                    assembly.abort_repair();
-                    let sealed = assembly.seal();
-                    session.absorb(sealed);
-                    session.mark_interrupt();
-                    return TurnOutcome::Error(error.to_string());
-                }
-                Ok(()) => {}
+        match result {
+            Err(crate::CoreError::Aborted) => {
+                return finish_failed_round(
+                    session,
+                    &mut assembly,
+                    stream_started.elapsed().as_millis() as i64,
+                    TurnOutcome::Interrupted,
+                );
             }
+            Err(error) => {
+                return finish_failed_round(
+                    session,
+                    &mut assembly,
+                    stream_started.elapsed().as_millis() as i64,
+                    TurnOutcome::Error(error.to_string()),
+                );
+            }
+            Ok(()) => {}
         }
 
         if let Some(message) = assembly.error_message.clone() {
             // A provider error keeps only assistant text: a call that never
             // ran would need a fabricated result, and with both dropped a
             // retry re-issues the same request.
-            assembly.abort_repair();
-            let sealed = assembly.seal();
-            session.absorb(sealed);
-            if let Some(usage) = &assembly.usage {
-                session.add_turn_usage(
-                    usage,
-                    stream_started.elapsed().as_millis() as i64,
-                    None,
-                    None,
-                    ItemOrigin::None,
-                );
-            }
-            session.mark_interrupt();
-            return TurnOutcome::Error(message.clone());
+            return finish_failed_round(
+                session,
+                &mut assembly,
+                stream_started.elapsed().as_millis() as i64,
+                TurnOutcome::Error(message),
+            );
         }
 
         // Completed stream: seal reasoning, text, and calls.
-        let sealed = assembly.seal();
-        let has_calls = sealed.iter().any(|i| matches!(i, Item::ToolCall { .. }));
-        session.absorb(sealed);
-        if let Some(usage) = &assembly.usage {
+        let SealedTurn {
+            items,
+            calls,
+            usage,
+            response,
+            ..
+        } = assembly.seal();
+        session.absorb(items);
+        if let Some(usage) = usage.as_ref() {
             session.add_turn_usage(
                 usage,
                 stream_started.elapsed().as_millis() as i64,
-                None,
-                None,
+                response.as_ref(),
                 ItemOrigin::None,
             );
         }
-        if !has_calls {
+        if calls.is_empty() {
             return TurnOutcome::Done;
         }
-
-        // Collect this round trip's calls, then execute and continue.
-        let calls: Vec<PendingCall> = session
-            .items
-            .iter()
-            .rev()
-            .take_while(|i| !matches!(i, Item::Boundary))
-            .filter_map(|i| match i {
-                Item::ToolCall {
-                    call_id,
-                    tool_name,
-                    arguments,
-                } => Some(PendingCall {
-                    id: call_id.clone(),
-                    name: tool_name.clone(),
-                    arguments: arguments.clone(),
-                }),
-                _ => None,
-            })
-            .collect();
-        execute_calls(session, tools, hooks, signal, calls);
+        execute_calls(session, tools, hooks, signal, calls, image_input);
 
         if max_turns > 0 && round >= max_turns {
             return TurnOutcome::MaxTurns;
         }
     }
+}
+
+/// Repair and record a round that ended in an error or abort.
+fn finish_failed_round(
+    session: &mut AgentSession,
+    assembly: &mut TurnAssembly,
+    elapsed_ms: i64,
+    outcome: TurnOutcome,
+) -> TurnOutcome {
+    assembly.abort_repair();
+    let sealed = assembly.seal();
+    session.absorb(sealed.items);
+    if let Some(usage) = sealed.usage.as_ref() {
+        session.add_turn_usage(usage, elapsed_ms, sealed.response.as_ref(), ItemOrigin::None);
+    }
+    session.mark_interrupt();
+    outcome
 }
 
 fn execute_calls(
@@ -214,6 +207,7 @@ fn execute_calls(
     hooks: &mut dyn TurnHooks,
     signal: &AbortSignal,
     calls: Vec<PendingCall>,
+    image_input: bool,
 ) {
     for call in calls {
         let view = PendingCallView {
@@ -244,7 +238,7 @@ fn execute_calls(
         }
         let mut io = ToolIo {
             sink: Some(&mut HooksToolSink { hooks, signal }),
-            image_input: true,
+            image_input,
             images: Vec::new(),
             hidden_tail: 0,
             interrupted: false,
@@ -255,7 +249,7 @@ fn execute_calls(
         let interrupted = io.interrupted;
         drop(io);
         let call_id = call.id.clone();
-        hooks.on_tool_end(&view, &output);
+        hooks.on_tool_end(&view, display_output(&output, hidden_tail));
         session.items.push(Item::ToolResult {
             call_id,
             output,
@@ -270,6 +264,20 @@ fn execute_calls(
         if interrupted || signal.is_aborted() {
             break;
         }
+    }
+}
+
+/// The tool result minus a trailing model-only annotation, when that
+/// annotation lands on a character boundary.
+fn display_output(output: &str, hidden_tail: usize) -> &str {
+    if hidden_tail == 0 || hidden_tail > output.len() {
+        return output;
+    }
+    let end = output.len() - hidden_tail;
+    if output.is_char_boundary(end) {
+        &output[..end]
+    } else {
+        output
     }
 }
 
@@ -342,12 +350,7 @@ fn maybe_autocompact(
         return Ok(());
     }
     hooks.on_compaction(true);
-    match compact::run(session, provider, config, hooks, signal, None, true) {
-        Ok(true) => {
-            hooks.on_compaction(false);
-            Ok(())
-        }
-        Ok(false) => Ok(()),
-        Err(error) => Err(error),
-    }
+    let result = compact::run(session, provider, hooks, signal, None);
+    hooks.on_compaction(false);
+    result.map(|_| ())
 }

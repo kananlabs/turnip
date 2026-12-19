@@ -9,9 +9,12 @@ pub mod turn;
 
 pub use r#loop::{run_user_turn, PendingCallView, TurnHooks, TurnOutcome};
 
+use std::path::Path;
+
 use crate::config::Config;
 use crate::item::{
-    items_context_floor, Item, ItemOrigin, StreamUsage, TurnProvenance, TurnUsage,
+    items_context_floor, items_user_turn_count, items_user_turn_cut_from, Item, ItemOrigin,
+    StreamResponse, StreamUsage, TurnProvenance, TurnUsage,
 };
 use crate::provider::{Context, Provider, ToolDef};
 
@@ -49,69 +52,86 @@ pub struct AgentSession {
 }
 
 impl AgentSession {
-    /// Initialize against `provider`, resolving model/effort/tools from the
-    /// configuration. A missing model is valid so the interactive frontend
-    /// can prompt for one.
-    pub fn new(provider: &dyn Provider, config: &Config, raw_mode: bool) -> AgentSession {
+    /// Initialize against `provider`, resolving model/effort from the
+    /// configuration and advertising `tool_defs` built from `cwd`. A missing
+    /// model is valid so the interactive frontend can prompt for one.
+    pub fn new(
+        provider: &dyn Provider,
+        config: &Config,
+        tool_defs: Vec<ToolDef>,
+        raw_mode: bool,
+        cwd: &Path,
+    ) -> AgentSession {
         let model = config.str("model").or_else(|| provider.default_model());
-        let tools = if raw_mode {
-            Vec::new()
-        } else {
-            crate::tools::ToolRegistry::new(crate::tools::ToolEnv {
-                cwd: std::env::current_dir().unwrap_or_default(),
-                config: config.clone(),
-            })
-            .defs()
-        };
-        let mut session = AgentSession {
+        AgentSession {
             provider_id: provider.id().to_string(),
             provider_label: provider.display_name().to_string(),
             model_label: model.as_deref().map(|m| provider.model_label(m)),
             effort: resolve_effort(provider, config, model.as_deref()),
             model,
-            system_prompt: String::new(),
+            system_prompt: env::build_system_prompt(config, cwd),
             raw_mode,
-            tools,
+            tools: if raw_mode { Vec::new() } else { tool_defs },
             items: Vec::new(),
             retired: Vec::new(),
             worked_ms: 0,
             last_user_turn_ms: -1,
             session_id: uuid::Uuid::new_v4().to_string(),
-        };
-        session.system_prompt = env::build_system_prompt(config);
-        session
+        }
     }
 
     /// Re-resolve request settings for `provider` without changing history
-    /// or tools.
+    /// or tools. Switching providers invalidates the previous provider's
+    /// model and effort selection.
     pub fn reconfigure(&mut self, provider: &dyn Provider, config: &Config) {
+        let switched = self.provider_id != provider.id();
         self.provider_id = provider.id().to_string();
         self.provider_label = provider.display_name().to_string();
-        if self.model.is_none() {
+        if switched {
             self.model = provider.default_model();
-        }
-        if let Some(model) = &self.model {
-            self.model_label = Some(provider.model_label(model));
-        }
-        if self.effort.is_none() {
+            self.effort = resolve_effort(provider, config, self.model.as_deref());
+        } else if self.model.is_none() {
+            self.model = provider.default_model();
             self.effort = resolve_effort(provider, config, self.model.as_deref());
         }
-        if self.system_prompt.is_empty() {
-            self.system_prompt = env::build_system_prompt(config);
-        }
+        self.model_label = self
+            .model
+            .as_deref()
+            .map(|model| provider.model_label(model));
     }
 
-    /// The provider context for the next request: items from the newest
-    /// compaction seed onward (compaction summarizes a prefix rather than
-    /// discarding it, so the model never re-pays for it).
-    pub fn context(&self) -> Context<'_> {
+    /// Change the active model and derive its display label.
+    pub fn set_model(&mut self, provider: &dyn Provider, model: Option<String>) {
+        self.model_label = model.as_deref().map(|m| provider.model_label(m));
+        self.model = model;
+    }
+
+    /// Rebuild the system prompt after prompt-related configuration changes.
+    pub fn rebuild_system_prompt(&mut self, config: &Config, cwd: &Path) {
+        self.system_prompt = env::build_system_prompt(config, cwd);
+    }
+
+    /// The model-visible conversation: items from the newest compaction seed
+    /// onward, so a summarized prefix is never re-sent.
+    pub fn context_items(&self) -> &[Item] {
         let floor = items_context_floor(&self.items);
+        &self.items[floor.min(self.items.len())..]
+    }
+
+    /// The provider context for the next request.
+    pub fn context(&self, provider: &dyn Provider) -> Context<'_> {
+        let image_input = self
+            .model
+            .as_deref()
+            .and_then(|model| provider.model_info(model))
+            .map(|info| info.image_input.permits())
+            .unwrap_or(true);
         Context {
             system_prompt: Some(self.system_prompt.as_str()),
-            items: &self.items[floor.min(self.items.len())..],
+            items: self.context_items(),
             tools: &self.tools,
             effort: self.effort.as_deref(),
-            image_input: true,
+            image_input,
             session_id: &self.session_id,
         }
     }
@@ -144,8 +164,7 @@ impl AgentSession {
         &mut self,
         usage: &StreamUsage,
         elapsed_ms: i64,
-        served_model: Option<&str>,
-        response_id: Option<&str>,
+        response: Option<&StreamResponse>,
         origin: ItemOrigin,
     ) {
         let mut provenance = TurnProvenance {
@@ -154,36 +173,48 @@ impl AgentSession {
             effort: self.effort.clone(),
             ..Default::default()
         };
-        if let Some(served) = served_model {
-            if Some(served) != self.model.as_deref() {
-                provenance.served_model = Some(served.to_string());
+        if let Some(response) = response {
+            if let Some(served) = &response.model {
+                if Some(served.as_str()) != self.model.as_deref() {
+                    provenance.served_model = Some(served.clone());
+                }
             }
-        }
-        if let Some(id) = response_id {
-            provenance.response_id = Some(id.to_string());
+            if let Some(route) = &response.route {
+                provenance.route = Some(route.clone());
+            }
+            if let Some(id) = &response.id {
+                provenance.response_id = Some(id.clone());
+            }
         }
         self.items.push(Item::Usage(Box::new(TurnUsage {
             usage: *usage,
             elapsed_ms,
             provenance,
             origin,
-            cost_total: usage.cost,
-            cost_estimated: false,
         })));
     }
 
-    /// Stamp the recorded tail as interrupted unless the latest content is
-    /// already a marked tool result, so an empty-send resume appends a
-    /// continuation instead of re-sending a severed turn.
+    /// Stamp the latest content item as interrupted so an empty-send resume
+    /// appends a continuation instead of re-sending a severed turn. Usage
+    /// footers and boundaries after the content do not hide it.
     pub fn mark_interrupt(&mut self) {
-        if let Some(Item::ToolResult { output, .. }) = self.items.last_mut() {
-            if !output.contains(INTERRUPT_MARKER) {
-                output.push_str(&format!("\n{INTERRUPT_MARKER}"));
-            }
+        let Some(item) = self
+            .items
+            .iter_mut()
+            .rev()
+            .find(|i| !matches!(i, Item::Boundary | Item::Usage(_)))
+        else {
             return;
-        }
-        if let Some(Item::Assistant { origin, .. }) = self.items.last_mut() {
-            *origin = ItemOrigin::Interrupted;
+        };
+        match item {
+            Item::ToolResult { output, origin, .. } => {
+                *origin = ItemOrigin::Interrupted;
+                if !output.contains(INTERRUPT_MARKER) {
+                    output.push_str(&format!("\n{INTERRUPT_MARKER}"));
+                }
+            }
+            Item::Assistant { origin, .. } => *origin = ItemOrigin::Interrupted,
+            _ => {}
         }
     }
 
@@ -200,14 +231,7 @@ impl AgentSession {
         match last_content {
             Item::User { origin: ItemOrigin::None, .. } => ResumeTail::User,
             Item::User { .. } => ResumeTail::Clean,
-            Item::ToolResult { output, origin, .. } => {
-                if output.contains(INTERRUPT_MARKER) || *origin == ItemOrigin::Interrupted {
-                    ResumeTail::Marked
-                } else {
-                    ResumeTail::Clean
-                }
-            }
-            Item::Assistant { origin, .. } => {
+            Item::ToolResult { origin, .. } | Item::Assistant { origin, .. } => {
                 if *origin == ItemOrigin::Interrupted {
                     ResumeTail::Marked
                 } else {
@@ -218,14 +242,15 @@ impl AgentSession {
         }
     }
 
-    /// Count typed user prompts; synthetic messages are excluded.
+    /// Count typed user prompts in the model-visible conversation; synthetic
+    /// messages and compacted-away prefixes are excluded.
     pub fn user_turn_count(&self) -> usize {
-        crate::item::items_user_turn_count(&self.items)
+        items_user_turn_count(self.context_items())
     }
 
     /// Prompt text for a zero-based typed user turn, or None out of range.
     pub fn user_turn_text(&self, index: usize) -> Option<String> {
-        self.items
+        self.context_items()
             .iter()
             .filter(|i| i.is_typed_prompt())
             .nth(index)
@@ -233,6 +258,16 @@ impl AgentSession {
                 Item::User { text, .. } => Some(text.clone()),
                 _ => None,
             })
+    }
+
+    /// Cut index for keeping the first `keep_user_turns` visible turns,
+    /// never cutting into the summarization prefix before the compaction seed.
+    pub fn user_turn_cut(&self, keep_user_turns: usize) -> usize {
+        items_user_turn_cut_from(
+            &self.items,
+            items_context_floor(&self.items),
+            keep_user_turns,
+        )
     }
 
     /// Reset the conversation while preserving settings.
@@ -344,6 +379,9 @@ mod tests {
         assert_eq!(session.resume_tail(), ResumeTail::Clean);
         session.mark_interrupt();
         assert_eq!(session.resume_tail(), ResumeTail::Marked);
+        // A trailing usage footer does not hide the interrupted content.
+        session.add_turn_usage(&StreamUsage::empty(), 10, None, ItemOrigin::None);
+        assert_eq!(session.resume_tail(), ResumeTail::Marked);
         session.add_continuation();
         assert!(matches!(session.items.last(), Some(Item::User {
             origin: ItemOrigin::Continuation,
@@ -375,8 +413,11 @@ mod tests {
                 ..Default::default()
             },
             1200,
-            Some("m2"),
-            Some("resp_1"),
+            Some(&StreamResponse {
+                id: Some("resp_1".into()),
+                model: Some("m2".into()),
+                ..Default::default()
+            }),
             ItemOrigin::None,
         );
         match session.items.last() {

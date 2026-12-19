@@ -4,7 +4,7 @@
 use serde_json::{json, Map, Value};
 
 use super::{Context, StreamEvent, StreamUsage};
-use crate::item::{Item, ItemImage, StreamResponse};
+use crate::item::{image_keep_plan, item_image_placeholder, Item, ItemImage, StreamResponse};
 
 /// Dialect settings resolved from the provider definition and configuration.
 #[derive(Debug, Clone)]
@@ -77,14 +77,23 @@ pub fn build_body(context: &Context, model: &str, dialect: &MessagesDialect) -> 
         }
     };
 
-    for item in context.items {
+    let keep_plan = image_keep_plan(context.items, context.image_input);
+    for (item_index, item) in context.items.iter().enumerate() {
         match item {
             Item::User { text, images, .. } => {
                 if !text.is_empty() {
                     push_part(&mut runs, false, json!({ "type": "text", "text": text }));
                 }
-                for image in images {
-                    push_part(&mut runs, false, image_block(image));
+                for (image, keep) in images.iter().zip(&keep_plan[item_index]) {
+                    if *keep {
+                        push_part(&mut runs, false, image_block(image));
+                    } else {
+                        push_part(
+                            &mut runs,
+                            false,
+                            json!({ "type": "text", "text": item_image_placeholder(image) }),
+                        );
+                    }
                 }
             }
             Item::Assistant { text, .. } => {
@@ -115,8 +124,14 @@ pub fn build_body(context: &Context, model: &str, dialect: &MessagesDialect) -> 
                 ..
             } => {
                 let mut content = vec![json!({ "type": "text", "text": output })];
-                for image in images {
-                    content.push(image_block(image));
+                for (image, keep) in images.iter().zip(&keep_plan[item_index]) {
+                    if *keep {
+                        content.push(image_block(image));
+                    } else {
+                        content.push(
+                            json!({ "type": "text", "text": item_image_placeholder(image) }),
+                        );
+                    }
                 }
                 push_part(
                     &mut runs,
@@ -247,6 +262,11 @@ impl MessagesTranslator {
                 self.usage.cached_tokens = message
                     .pointer("/usage/cache_read_input_tokens")
                     .and_then(Value::as_i64);
+                if let Some(id) = message.get("id").and_then(Value::as_str) {
+                    self.response
+                        .get_or_insert_with(StreamResponse::default)
+                        .id = Some(id.to_string());
+                }
                 if let Some(model) = message.get("model").and_then(Value::as_str) {
                     self.response
                         .get_or_insert_with(StreamResponse::default)

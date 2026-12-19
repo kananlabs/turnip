@@ -14,12 +14,15 @@
 //! let transport = provider::registry::transport_from_config(&config);
 //! let (descriptor, provider) = provider::registry::autoselect(&config, &transport)
 //!     .expect("no provider available");
-//! let mut session = AgentSession::new(provider.as_ref(), &config, false);
-//! session.add_user("explain this repository");
+//! let cwd = std::env::current_dir().unwrap();
 //! let tools = ToolRegistry::new(ToolEnv {
-//!     cwd: std::env::current_dir().unwrap(),
+//!     cwd: cwd.clone(),
 //!     config: config.clone(),
 //! });
+//! let mut session = AgentSession::new(
+//!     provider.as_ref(), &config, tools.defs(), false, &cwd,
+//! );
+//! session.add_user("explain this repository");
 //! let mut hooks = ();
 //! let outcome = agent::run_user_turn(
 //!     &mut session, provider.as_ref(), &tools, &config, &mut hooks,

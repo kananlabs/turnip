@@ -155,16 +155,21 @@ pub(crate) fn resolve_path(env: &ToolEnv, path: &str) -> PathBuf {
     }
 }
 
+/// The user's home directory, when the platform reports one.
+pub fn home_dir() -> Option<PathBuf> {
+    dirs::home_dir()
+}
+
 /// `~` expands to the home directory in tool path arguments.
 pub(crate) fn shellexpand_home(env: &ToolEnv, path: &str) -> String {
     if path == "~" {
-        return dirs::home_dir()
+        return home_dir()
             .unwrap_or_else(|| env.cwd.clone())
             .to_string_lossy()
             .into_owned();
     }
     if let Some(rest) = path.strip_prefix("~/") {
-        if let Some(home) = dirs::home_dir() {
+        if let Some(home) = home_dir() {
             return home.join(rest).to_string_lossy().into_owned();
         }
     }

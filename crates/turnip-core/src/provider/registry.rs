@@ -4,13 +4,11 @@
 
 use std::time::Duration;
 
-use serde_json::Value;
-
 use super::chat::ChatDialect;
 use super::http::{HttpProvider, MetadataApi, ResolvedEndpoint};
 use super::messages::MessagesDialect;
 use super::{Api, Provider, ProviderDescriptor};
-use crate::config::Config;
+use crate::config::{parse_bool, Config};
 use crate::transport::HttpTransport;
 
 /// One shipped provider definition: default field values overridable by a
@@ -34,6 +32,7 @@ pub struct DefSpec {
     pub extra_body: Option<&'static str>,
     pub max_tokens: i64,
     pub metadata_api: MetadataApi,
+    pub strict_signatures: bool,
     pub unconfigured_reason: Option<&'static str>,
     pub default_model: Option<&'static str>,
 }
@@ -61,6 +60,7 @@ const fn def(
         extra_body: None,
         max_tokens: 16_384,
         metadata_api: MetadataApi::OpenAi,
+        strict_signatures: true,
         unconfigured_reason: None,
         default_model: None,
     }
@@ -123,6 +123,7 @@ pub static DEFS: &[DefSpec] = &[
     },
     DefSpec {
         api: Api::Messages,
+        strict_signatures: false,
         unconfigured_reason: Some("TURNIP_ANTHROPIC_BASE_URL not set"),
         ..def("anthropic-compatible", "Anthropic-compatible", Api::Messages, None, Some("TURNIP_ANTHROPIC_API_KEY"))
     },
@@ -134,6 +135,17 @@ fn find_shipped(id: &str) -> Option<&'static DefSpec> {
 
 fn provider_leaf(config: &Config, id: &str, leaf: &str) -> Option<String> {
     config.str(&format!("providers.{id}.{leaf}"))
+}
+
+fn default_api_key_env(id: &str) -> String {
+    find_shipped(id)
+        .and_then(|spec| spec.api_key_env)
+        .map(String::from)
+        .unwrap_or_else(|| id.to_ascii_uppercase().replace('-', "_"))
+}
+
+fn is_local_url(url: &str) -> bool {
+    url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost")
 }
 
 /// Resolve a descriptor for every user-facing provider: shipped defs plus
@@ -152,16 +164,20 @@ pub fn descriptors(config: &Config) -> Vec<ProviderDescriptor> {
             Some("messages") | Some("anthropic-messages") => Api::Messages,
             _ => Api::ChatCompletions,
         };
+        let base_url = provider_leaf(config, &name, "base_url");
+        let local = provider_leaf(config, &name, "api_key").is_none()
+            && base_url.as_deref().is_some_and(is_local_url);
+        let unconfigured_reason = base_url
+            .is_none()
+            .then(|| "no base_url configured".to_string());
         list.push(ProviderDescriptor {
             display_name: provider_leaf(config, &name, "display_name")
                 .unwrap_or_else(|| name.clone()),
             api,
-            base_url: provider_leaf(config, &name, "base_url"),
-            api_key_env: None,
-            local: provider_leaf(config, &name, "api_key").is_none()
-                && provider_leaf(config, &name, "base_url")
-                    .is_some_and(|url| url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost")),
-            unconfigured_reason: Some("no base_url configured".into()),
+            base_url,
+            api_key_env: Some(default_api_key_env(&name)),
+            local,
+            unconfigured_reason,
             ..ProviderDescriptor {
                 id: name,
                 ..Default::default()
@@ -184,6 +200,11 @@ fn descriptor_of(config: &Config, spec: &DefSpec) -> ProviderDescriptor {
             }
         })
     });
+    let unconfigured_reason = if base_url.is_some() {
+        None
+    } else {
+        spec.unconfigured_reason.map(String::from)
+    };
     ProviderDescriptor {
         id: spec.id.to_string(),
         display_name: provider_leaf(config, spec.id, "display_name")
@@ -196,8 +217,7 @@ fn descriptor_of(config: &Config, spec: &DefSpec) -> ProviderDescriptor {
         base_url,
         api_key_env: spec.api_key_env.map(String::from),
         local: spec.local,
-        unconfigured_reason: spec.unconfigured_reason.map(String::from),
-        internal: false,
+        unconfigured_reason,
     }
 }
 
@@ -216,13 +236,14 @@ pub fn build(config: &Config, descriptor: &ProviderDescriptor, transport: HttpTr
     let spec = find_shipped(id);
     let base_url = descriptor.base_url.clone()?;
 
-    // API key: config block, then the def's environment variable.
+    // API key: config block, then the provider's environment variable.
     let api_key = provider_leaf(config, id, "api_key").or_else(|| {
-        let bare = spec
-            .and_then(|s| s.api_key_env)
-            .map(String::from)
-            .unwrap_or_else(|| id.to_ascii_uppercase().replace('-', "_"));
-        api_key_from_env(&bare)
+        api_key_from_env(
+            descriptor
+                .api_key_env
+                .as_deref()
+                .unwrap_or(&default_api_key_env(id)),
+        )
     });
 
     let api = descriptor.api;
@@ -260,7 +281,10 @@ pub fn build(config: &Config, descriptor: &ProviderDescriptor, transport: HttpTr
         },
         messages: MessagesDialect {
             max_tokens,
-            strict_signatures: id == "anthropic",
+            strict_signatures: provider_leaf(config, id, "strict_signatures")
+                .as_deref()
+                .and_then(parse_bool)
+                .unwrap_or_else(|| spec.map(|s| s.strict_signatures).unwrap_or(true)),
         },
         extra_headers: provider_leaf(config, id, "extra_headers").or_else(|| {
             spec.and_then(|s| s.extra_headers).map(String::from)
@@ -368,22 +392,12 @@ pub fn autoselect(
 ) -> Option<(ProviderDescriptor, Box<dyn Provider>)> {
     for descriptor in descriptors(config) {
         if availability(config, &descriptor, transport).is_ok() {
-            if let Some(provider) = build(config, &descriptor, clone_transport(transport)) {
+            if let Some(provider) = build(config, &descriptor, transport.clone()) {
                 return Some((descriptor, provider));
             }
         }
     }
     None
-}
-
-/// Transports are cheap handles over a shared connection pool; each provider
-/// gets its own so per-provider policies stay independent.
-pub fn clone_transport(transport: &HttpTransport) -> HttpTransport {
-    HttpTransport::new(crate::transport::RetryPolicy {
-        max_retries: transport.policy.max_retries,
-        retry_base_ms: transport.policy.retry_base_ms,
-        idle_timeout_ms: transport.policy.idle_timeout_ms,
-    })
 }
 
 /// Transport from configuration (`http.*` settings).
@@ -395,21 +409,3 @@ pub fn transport_from_config(config: &Config) -> HttpTransport {
     })
 }
 
-/// Map a former provider id to its current one so saved sessions keep
-/// resolving; unrecognized names pass through unchanged.
-pub fn canonical_id(name: &str) -> &str {
-    match name {
-        "openai-chat" => "openai",
-        _ => name,
-    }
-}
-
-/// Whether any config `providers.<id>.*` block exists (for pickers).
-pub fn has_custom_providers(config: &Config) -> bool {
-    config.object_keys("providers").iter().any(|name| !name.contains('.'))
-}
-
-#[allow(unused)]
-fn json_object(string: Option<&str>) -> Option<Value> {
-    string.and_then(|s| serde_json::from_str(s).ok())
-}

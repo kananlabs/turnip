@@ -320,10 +320,12 @@ impl LineEditor {
                     self.cursor = next_char_boundary(&self.text, self.cursor);
                 }
             }
-            KeyCode::Home | KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Home => self.cursor = 0,
+            KeyCode::End => self.cursor = self.text.len(),
+            KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.cursor = 0;
             }
-            KeyCode::End | KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.cursor = self.text.len();
             }
             KeyCode::Up
@@ -447,15 +449,6 @@ impl LineEditor {
         }
         self.exit_armed = true;
         false
-    }
-
-    pub fn clear(&mut self) {
-        self.text.clear();
-        self.cursor = 0;
-        self.history_index = None;
-        self.staged = None;
-        self.quit_requested = false;
-        self.exit_armed = false;
     }
 
     /// Take the submitted text and reset the editor.
@@ -611,10 +604,6 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(cursor, (0, 0));
         assert!(turnip_core::text::str_width(&lines[0].text) <= 1);
-    }
-
-    fn ctrl_c() -> KeyEvent {
-        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)
     }
 
     #[test]

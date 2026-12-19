@@ -161,7 +161,8 @@ impl SseParser {
     }
 }
 
-/// Shared HTTP client plus retry policy.
+/// HTTP client plus retry policy. Cloning shares the connection pool.
+#[derive(Clone)]
 pub struct HttpTransport {
     client: reqwest::blocking::Client,
     pub policy: RetryPolicy,
@@ -320,8 +321,10 @@ impl SseReader {
     }
 
     /// Poll for the next chunk. `tick` runs about every 50 ms while waiting;
-    /// returning false aborts (the reader thread dies with the channel).
-    /// Returns Ok(None) at end of stream, or Err on abort or read failure.
+    /// returning false aborts and drops the receiver. A reader thread blocked
+    /// in a socket read exits when that read returns (the connection is
+    /// abandoned, not forcibly closed). Returns Ok(None) at end of stream, or
+    /// Err on abort or read failure.
     pub fn next_chunk(
         &self,
         tick: &mut dyn Tick,

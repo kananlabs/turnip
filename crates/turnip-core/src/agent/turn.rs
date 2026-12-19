@@ -5,7 +5,7 @@
 //! reasoning first, then assistant text, then tool calls, matching how the
 //! model produced them.
 
-use crate::item::{Item, ItemOrigin, StreamUsage};
+use crate::item::{Item, ItemOrigin, StreamResponse, StreamUsage};
 use crate::provider::StreamEvent;
 
 /// A tool call whose arguments may still be streaming.
@@ -31,36 +31,23 @@ pub struct TurnAssembly {
     pub error_message: Option<String>,
     /// Usage recorded for the final attempt, or the failure's.
     pub usage: Option<StreamUsage>,
-    /// Whether a Done event was seen.
-    pub done: bool,
+    /// Identity of the response behind the final attempt.
+    pub response: Option<StreamResponse>,
+}
+
+/// The items, pending calls, and outcome metadata a stream produced.
+#[derive(Debug, Default)]
+pub struct SealedTurn {
+    pub items: Vec<Item>,
+    pub calls: Vec<PendingCall>,
+    pub usage: Option<StreamUsage>,
+    pub response: Option<StreamResponse>,
+    pub error: Option<String>,
 }
 
 impl TurnAssembly {
     pub fn new() -> TurnAssembly {
         TurnAssembly::default()
-    }
-
-    /// Whether the assembly holds anything worth repairing an abort with:
-    /// assistant text or a completed call. Sealed reasoning without text or
-    /// calls evaporates with the turn.
-    pub fn survives_abort(&self) -> bool {
-        !self.text.is_empty()
-            || !self.sealed.is_empty()
-            || self
-                .calls
-                .iter()
-                .any(|call| !call.arguments.is_empty())
-    }
-
-    /// Whether the assembly holds assistant text at all.
-    pub fn has_text(&self) -> bool {
-        !self.text.is_empty() || self.sealed.iter().any(|i| matches!(i, Item::Assistant { .. }))
-    }
-
-    /// Whether the model issued tool calls (sealed or pending).
-    pub fn has_calls(&self) -> bool {
-        !self.calls.is_empty()
-            || self.sealed.iter().any(|i| matches!(i, Item::ToolCall { .. }))
     }
 
     /// Consume one stream event. `provider`/`model` bind reasoning provenance.
@@ -106,31 +93,35 @@ impl TurnAssembly {
                 }
             }
             StreamEvent::Retry { .. } | StreamEvent::Progress { .. } => {}
-            StreamEvent::Done { usage, .. } => {
+            StreamEvent::Done {
+                usage, response, ..
+            } => {
                 self.usage.get_or_insert_with(StreamUsage::empty).absorb(usage);
-                self.done = true;
+                if response.is_some() {
+                    self.response = response.clone();
+                }
             }
-            StreamEvent::Error { usage, message, .. } => {
+            StreamEvent::Error {
+                usage,
+                message,
+                response,
+                ..
+            } => {
                 if self.error_message.is_none() {
                     self.error_message = Some(message.clone());
                 }
                 if let Some(usage) = usage {
                     self.usage.get_or_insert_with(StreamUsage::empty).absorb(usage);
                 }
+                if response.is_some() {
+                    self.response = response.clone();
+                }
             }
         }
     }
 
-    /// Record usage a failed attempt reported before dying (from a Retry
-    /// event): a retried attempt is billed like a completed one.
-    pub fn absorb_retry_usage(&mut self, usage: Option<&StreamUsage>) {
-        if let Some(usage) = usage {
-            self.usage.get_or_insert_with(StreamUsage::empty).absorb(usage);
-        }
-    }
-
-    /// Seal the assembly into items after a completed stream.
-    pub fn seal(&mut self) -> Vec<Item> {
+    /// Seal the assembly into a turn result after a completed stream.
+    pub fn seal(&mut self) -> SealedTurn {
         let mut items = std::mem::take(&mut self.sealed_reasoning);
         let reasoning = self.reasoning_text.take().filter(|t| !t.is_empty());
         if let Some(reasoning) = reasoning {
@@ -144,14 +135,21 @@ impl TurnAssembly {
         }
         self.flush_text();
         items.append(&mut self.sealed);
-        for call in std::mem::take(&mut self.calls) {
+        let calls = std::mem::take(&mut self.calls);
+        for call in &calls {
             items.push(Item::ToolCall {
-                call_id: call.id,
-                tool_name: call.name,
-                arguments: call.arguments,
+                call_id: call.id.clone(),
+                tool_name: call.name.clone(),
+                arguments: call.arguments.clone(),
             });
         }
-        items
+        SealedTurn {
+            items,
+            calls,
+            usage: self.usage.take(),
+            response: self.response.take(),
+            error: self.error_message.take(),
+        }
     }
     fn flush_text(&mut self) {
         if !self.text.is_empty() {
@@ -229,8 +227,10 @@ mod tests {
             "p",
             "m",
         );
-        let items = assembly.seal();
+        let sealed = assembly.seal();
+        let items = sealed.items;
         assert_eq!(items.len(), 3);
+        assert_eq!(sealed.calls.len(), 1);
         assert!(matches!(&items[0], Item::Reasoning { text: Some(t), field: Some(f), .. } if t == "hm" && f == "thinking"));
         assert!(matches!(&items[1], Item::Assistant { text, .. } if text == "Hello world"));
         assert!(matches!(&items[2], Item::ToolCall { call_id, tool_name, arguments }
@@ -254,9 +254,9 @@ mod tests {
             "m",
         );
         assembly.abort_repair();
-        assert!(!assembly.survives_abort() || assembly.has_text());
-        let items = assembly.seal();
-        assert_eq!(items.len(), 1);
-        assert!(matches!(&items[0], Item::Assistant { origin: ItemOrigin::Interrupted, .. }));
+        let sealed = assembly.seal();
+        assert_eq!(sealed.items.len(), 1);
+        assert!(sealed.calls.is_empty());
+        assert!(matches!(&sealed.items[0], Item::Assistant { origin: ItemOrigin::Interrupted, .. }));
     }
 }

@@ -202,7 +202,7 @@ pub const SETTINGS: &[Setting] = &[
         "no_session",
         "TURNIP_NO_SESSION",
         Some("auto"),
-        "Session recording (on|off|auto — auto disables it only for local providers).",
+        "Disable session recording (on|off|auto — auto disables it only for local providers).",
         Kind::Tristate,
     ),
     setting(
@@ -326,6 +326,25 @@ pub const SETTINGS: &[Setting] = &[
     ),
 ];
 
+/// A three-way setting value (`auto`, `on`, `off`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriState {
+    Auto,
+    On,
+    Off,
+}
+
+impl TriState {
+    /// True for `On`, false for `Off`, None for `Auto`.
+    pub fn as_bool(self) -> Option<bool> {
+        match self {
+            TriState::On => Some(true),
+            TriState::Off => Some(false),
+            TriState::Auto => None,
+        }
+    }
+}
+
 /// Find a registry row by key.
 pub fn setting_find(key: &str) -> Option<&'static Setting> {
     SETTINGS.iter().find(|s| s.key == key)
@@ -361,7 +380,7 @@ pub fn validate_setting(key: &str, value: &str) -> Result<()> {
             }
         }
         Kind::Tristate => {
-            if value.trim() != "auto" && parse_tristate(value).is_none() {
+            if parse_tristate(value).is_none() {
                 return Err(invalid());
             }
         }
@@ -449,11 +468,12 @@ pub fn parse_bool(input: &str) -> Option<bool> {
     }
 }
 
-/// Parse a tristate setting value: 1 on, 0 off, -1 auto/unset/invalid.
-pub fn parse_tristate(input: &str) -> Option<bool> {
+/// Parse a tristate setting value.
+pub fn parse_tristate(input: &str) -> Option<TriState> {
     match input.trim().to_ascii_lowercase().as_str() {
-        "on" | "true" | "1" | "yes" => Some(true),
-        "off" | "false" | "0" | "no" => Some(false),
+        "auto" => Some(TriState::Auto),
+        "on" | "true" | "1" | "yes" => Some(TriState::On),
+        "off" | "false" | "0" | "no" => Some(TriState::Off),
         _ => None,
     }
 }
@@ -551,29 +571,40 @@ impl Config {
     /// Resolve a key through every tier, skipping values an empty string does
     /// not make meaningful for. Returns the value and its source.
     pub fn resolve(&self, key: &str) -> Option<(String, Source)> {
-        if let Some(value) = self.run.get(key) {
-            return Some((value.clone(), Source::Run));
+        self.resolve_tiers(key, true)
+    }
+
+    fn resolve_tiers(&self, key: &str, include_run: bool) -> Option<(String, Source)> {
+        let setting = setting_find(key);
+        let keep_empty = setting.is_some_and(|s| s.keep_empty);
+        let meaningful = |value: &str| !value.is_empty() || keep_empty;
+
+        if include_run {
+            if let Some(value) = self.run.get(key) {
+                if meaningful(value) {
+                    return Some((value.clone(), Source::Run));
+                }
+            }
         }
         if let Some(value) = self.conversation.get(key) {
-            return Some((value.clone(), Source::Conversation));
+            if meaningful(value) {
+                return Some((value.clone(), Source::Conversation));
+            }
         }
-        let setting = setting_find(key);
         if let Some(env) = setting.map(|s| s.env) {
             if let Ok(value) = std::env::var(env) {
-                let keep_empty = setting.map(|s| s.keep_empty).unwrap_or(false);
-                if !value.is_empty() || keep_empty {
+                if meaningful(&value) {
                     return Some((value, Source::Env));
                 }
             }
         }
-        let keep_empty = setting.map(|s| s.keep_empty).unwrap_or(false);
         if let Some(value) = lookup_nested(&self.state, key).and_then(scalar_string) {
-            if !value.is_empty() || keep_empty {
+            if meaningful(&value) {
                 return Some((value, Source::State));
             }
         }
         if let Some(value) = lookup_nested(&self.file, key).and_then(scalar_string) {
-            if !value.is_empty() || keep_empty {
+            if meaningful(&value) {
                 return Some((value, Source::File));
             }
         }
@@ -600,34 +631,16 @@ impl Config {
     /// Resolve without the run-override tier (used to detect what a resumed
     /// conversation restores versus what the run overrides).
     pub fn str_below_run(&self, key: &str) -> Option<String> {
-        if let Some(value) = self.conversation.get(key) {
-            if !value.is_empty() {
-                return Some(value.clone());
-            }
-        }
-        if let Some(setting) = setting_find(key) {
-            if let Ok(value) = std::env::var(setting.env) {
-                if !value.is_empty() || setting.keep_empty {
-                    return Some(value);
-                }
-            }
-        }
-        let keep_empty = setting_find(key).map(|s| s.keep_empty).unwrap_or(false);
-        for map in [&self.state, &self.file] {
-            if let Some(value) = lookup_nested(map, key).and_then(scalar_string) {
-                if !value.is_empty() || keep_empty {
-                    return Some(value);
-                }
-            }
-        }
-        setting_find(key).and_then(|s| s.default).map(String::from)
+        self.resolve_tiers(key, false)
+            .map(|(value, _)| value)
+            .filter(|value| !value.is_empty())
     }
 
     pub fn bool_or(&self, key: &str, default: bool) -> bool {
         self.str(key).and_then(|v| parse_bool(&v)).unwrap_or(default)
     }
 
-    pub fn tristate_or(&self, key: &str) -> Option<bool> {
+    pub fn tristate_or(&self, key: &str) -> Option<TriState> {
         self.str(key).and_then(|v| parse_tristate(&v))
     }
 
@@ -660,12 +673,6 @@ impl Config {
             .map(|v| parse_token_count(&v))
             .unwrap_or(0);
         if parsed > 0 { parsed } else { default }
-    }
-
-    /// A structured block from the state tier, then the file tier, verbatim.
-    /// The first tier that defines the block wins; blocks are not merged.
-    pub fn json(&self, key: &str) -> Option<&Value> {
-        lookup_nested(&self.state, key).or_else(|| lookup_nested(&self.file, key))
     }
 
     /// Immediate member names at `key` across both file tiers.
@@ -882,6 +889,17 @@ mod tests {
         assert!(validate_setting("bash.timeout", "2m").is_ok());
         assert!(validate_setting("bash.timeout", "soon").is_err());
         assert!(validate_setting("max_turns", "0").is_ok());
+    }
+
+    #[test]
+    fn tristate_parsing_keeps_auto_distinct() {
+        use crate::config::{parse_tristate, TriState};
+        assert_eq!(parse_tristate("auto"), Some(TriState::Auto));
+        assert_eq!(parse_tristate("on"), Some(TriState::On));
+        assert_eq!(parse_tristate("off"), Some(TriState::Off));
+        assert_eq!(parse_tristate("bogus"), None);
+        assert_eq!(TriState::Auto.as_bool(), None);
+        assert_eq!(TriState::On.as_bool(), Some(true));
     }
 
     #[test]

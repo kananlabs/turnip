@@ -4,7 +4,7 @@
 use serde_json::{json, Map, Value};
 
 use super::{Context, StreamEvent, StreamUsage, ToolDef};
-use crate::item::{Item, ItemImage, StreamResponse};
+use crate::item::{image_keep_plan, item_image_placeholder, Item, ItemImage, StreamResponse};
 
 /// Dialect settings resolved from the provider definition and configuration.
 #[derive(Debug, Clone, Default)]
@@ -28,12 +28,18 @@ fn image_part(image: &ItemImage) -> Value {
     })
 }
 
-fn user_message(text: &str, images: &[ItemImage]) -> Value {
+fn user_message(text: &str, images: &[ItemImage], keep: &[bool]) -> Value {
     if images.is_empty() {
         return json!({ "role": "user", "content": text });
     }
     let mut parts = vec![json!({ "type": "text", "text": text })];
-    parts.extend(images.iter().map(image_part));
+    for (image, keep) in images.iter().zip(keep) {
+        if *keep {
+            parts.push(image_part(image));
+        } else {
+            parts.push(json!({ "type": "text", "text": item_image_placeholder(image) }));
+        }
+    }
     json!({ "role": "user", "content": parts })
 }
 
@@ -93,12 +99,13 @@ pub fn build_body(context: &Context, model: &str, dialect: &ChatDialect) -> Valu
         };
     }
 
+    let keep_plan = image_keep_plan(context.items, context.image_input);
     let mut pending_reasoning: Option<String> = None;
-    for item in context.items {
+    for (item_index, item) in context.items.iter().enumerate() {
         match item {
             Item::User { text, images, .. } => {
                 flush!();
-                messages.push(user_message(text, images));
+                messages.push(user_message(text, images, &keep_plan[item_index]));
             }
             Item::Assistant { text, .. } => {
                 flush!();
@@ -228,6 +235,11 @@ impl ChatTranslator {
         }
         if let Some(usage) = parse_usage(chunk.get("usage")) {
             self.usage = Some(usage);
+        }
+        if let Some(id) = chunk.get("id").and_then(Value::as_str) {
+            self.response
+                .get_or_insert_with(StreamResponse::default)
+                .id = Some(id.to_string());
         }
         if let Some(model) = chunk.get("model").and_then(Value::as_str) {
             self.response
@@ -417,6 +429,7 @@ mod tests {
         };
         let tools = [tool];
         let mut ctx = context(&items, &tools);
+        ctx.image_input = true;
         ctx.effort = Some("high");
         let mut body = build_body(
             &ctx,

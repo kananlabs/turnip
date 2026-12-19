@@ -60,8 +60,8 @@ impl Tool for BashTool {
         match self.spawn(command) {
             Err(error) => format!("error: cannot start shell: {error}"),
             Ok((program, mut child)) => {
-                let output = self.pump(&mut child, io, timeout_ms);
-                finish_output(output, &mut child, program, io)
+                let (output, timed_out) = self.pump(&mut child, io, timeout_ms);
+                finish_output(output, &mut child, program, io, timed_out, timeout_ms)
             }
         }
     }
@@ -80,23 +80,34 @@ impl BashTool {
 
     fn spawn(&self, command: &str) -> std::io::Result<(String, std::process::Child)> {
         let (program, args) = shell_command(&self.env, command);
-        let mut child = Command::new(&program)
+        let mut command = Command::new(&program);
+        command
             .args(&args)
             .current_dir(&self.env.cwd)
             .env("TURNIP_SHELL", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        // Leave the child in its own process group so terminal interrupts
-        // target the agent, not the command (best effort; ignore errors).
-        detach_process_group(&mut child);
+            .stderr(Stdio::piped());
+        // Put the shell in its own process group so terminating it also kills
+        // commands it spawned, without touching the agent's terminal group.
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let child = command.spawn()?;
         Ok((program, child))
     }
 
     /// Stream both output pipes through one channel until the child exits,
-    /// the timeout hits, or the user interrupts.
-    fn pump(&self, child: &mut std::process::Child, io: &mut ToolIo, timeout_ms: u64) -> String {
+    /// the timeout hits, or the user interrupts. Returns the output and
+    /// whether the timeout fired.
+    fn pump(
+        &self,
+        child: &mut std::process::Child,
+        io: &mut ToolIo,
+        timeout_ms: u64,
+    ) -> (String, bool) {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let (sender, receiver) = mpsc::channel::<Vec<u8>>();
@@ -109,6 +120,7 @@ impl BashTool {
         drop(sender);
 
         let mut collected: Vec<u8> = Vec::new();
+        let mut timed_out = false;
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         loop {
             match receiver.recv_timeout(Duration::from_millis(50)) {
@@ -118,7 +130,7 @@ impl BashTool {
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if !io.tick() {
-                        let _ = child.kill();
+                        terminate_child(child);
                         io.interrupted = true;
                         break;
                     }
@@ -126,11 +138,15 @@ impl BashTool {
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
             if Instant::now() >= deadline {
-                let _ = child.kill();
+                terminate_child(child);
+                timed_out = true;
                 break;
             }
         }
-        cap_output(&self.env, &crate::text::sanitize_utf8(&collected))
+        (
+            cap_output(&self.env, &crate::text::sanitize_utf8(&collected)),
+            timed_out,
+        )
     }
 }
 
@@ -151,16 +167,21 @@ fn spawn_reader<R: Read + Send + 'static>(pipe: R, sender: mpsc::Sender<Vec<u8>>
     });
 }
 
-/// Shape the final model-facing output: raw output, plus exit status and
-/// timeout notices.
+/// Shape the final model-facing output: raw output, plus exit status,
+/// timeout, and interrupt notices.
 fn finish_output(
     mut output: String,
     child: &mut std::process::Child,
     program: String,
     io: &mut ToolIo,
+    timed_out: bool,
+    timeout_ms: u64,
 ) -> String {
     let status = child.wait();
     let mut notes = String::new();
+    if timed_out {
+        notes.push_str(&format!("\n[timed out after {timeout_ms} ms]"));
+    }
     if io.interrupted {
         notes.push_str("\n[interrupted]");
     }
@@ -230,15 +251,19 @@ fn which_bash() -> Option<std::path::PathBuf> {
 }
 
 #[cfg(unix)]
-fn detach_process_group(child: &mut std::process::Child) {
-    // setsid via libc would need the libc crate; kill-on-drop semantics plus
-    // explicit kill on interrupt cover the practical cases.
-    let _ = child;
+fn terminate_child(child: &mut std::process::Child) {
+    if let Ok(pid) = i32::try_from(child.id()) {
+        // Negating the pid signals the whole process group created in spawn.
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
 }
 
-#[cfg(windows)]
-fn detach_process_group(child: &mut std::process::Child) {
-    let _ = child;
+#[cfg(not(unix))]
+fn terminate_child(child: &mut std::process::Child) {
+    let _ = child.kill();
 }
 
 #[cfg(test)]
@@ -283,6 +308,7 @@ mod tests {
             &mut io,
         );
         assert!(!output.contains("never"));
+        assert!(output.contains("timed out"));
     }
 
     #[test]

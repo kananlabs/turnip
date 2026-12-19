@@ -62,7 +62,7 @@ impl Tool for ReadTool {
             Err(error) => return format!("error: cannot read {display}: {error}"),
             Ok(bytes) => {
                 if let Some(image) = image_sniff::sniff(&bytes) {
-                    return self.ingest_image(io, &resolved, &display, &bytes, image);
+                    return self.ingest_image(io, &display, &bytes, image);
                 }
                 if looks_binary(&bytes) {
                     return format!(
@@ -80,7 +80,6 @@ impl ReadTool {
     fn ingest_image(
         &self,
         io: &mut ToolIo,
-        resolved: &std::path::Path,
         display: &str,
         bytes: &[u8],
         image: image_sniff::SniffedImage,
@@ -105,7 +104,6 @@ impl ReadTool {
         };
         let placeholder = item_image_placeholder(&payload);
         io.images.push(payload);
-        let _ = resolved;
         format!(
             "{placeholder}\nattached {} for viewing{}",
             display,
@@ -135,8 +133,7 @@ impl ReadTool {
         };
         let start = (offset - 1).min(total);
         let end = limit.map(|l| (start + l).min(total)).unwrap_or(total);
-        let slice: Vec<&str> = lines[start..end].to_vec();
-        let mut output = slice.join("\n");
+        let mut output = cap_output(&self.env, &lines[start..end].join("\n"));
         if offset > 1 || end < total {
             let note = format!("\n[lines {}-{} of {}]", start + 1, end, total);
             io.hidden_tail = note.len();
@@ -145,7 +142,7 @@ impl ReadTool {
         if output.is_empty() {
             return format!("error: {display} is empty");
         }
-        cap_output(&self.env, &output)
+        output
     }
 }
 

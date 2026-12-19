@@ -24,9 +24,8 @@ schema drops).";
 const AGENTS_FILE: &str = "AGENTS.md";
 const AGENTS_LIMIT: u64 = 64 * 1024;
 
-/// Build the effective system prompt for the current working directory.
-pub fn build_system_prompt(config: &Config) -> String {
-    let cwd = std::env::current_dir().unwrap_or_default();
+/// Build the effective system prompt for `cwd`.
+pub fn build_system_prompt(config: &Config, cwd: &Path) -> String {
     let mut prompt = match config.str("system_prompt") {
         Some(value) => match expand_prompt_file(config, &value) {
             Ok(text) => text,
@@ -45,7 +44,7 @@ pub fn build_system_prompt(config: &Config) -> String {
         std::env::consts::OS,
         crate::session::format_timestamp_now(),
     ));
-    if let Some((branch, subject)) = git_state(&cwd) {
+    if let Some((branch, subject)) = git_state(cwd) {
         prompt.push_str(&format!("\n- Git branch: {branch} (HEAD subject: {subject})"));
     }
 

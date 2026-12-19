@@ -304,7 +304,6 @@ pub struct ProviderDescriptor {
     pub local: bool,
     /// Why the provider cannot be used when unconfigured.
     pub unconfigured_reason: Option<String>,
-    pub internal: bool,
 }
 
 impl Default for ProviderDescriptor {
@@ -317,7 +316,6 @@ impl Default for ProviderDescriptor {
             api_key_env: None,
             local: false,
             unconfigured_reason: None,
-            internal: false,
         }
     }
 }
