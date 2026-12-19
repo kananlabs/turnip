@@ -353,6 +353,34 @@ pub fn items_user_turn_count(items: &[Item]) -> usize {
     items.iter().filter(|i| i.is_typed_prompt()).count()
 }
 
+/// Rough token estimate for one item, used when a provider does not report
+/// usage. Text is estimated at four bytes per token and images at a flat
+/// 1200 tokens each.
+pub fn item_estimate_tokens(item: &Item) -> usize {
+    let text_tokens = |text: &str| text.len() / 4;
+    match item {
+        Item::User { text, images, .. } => text_tokens(text) + images.len() * 1200,
+        Item::Assistant { text, .. } => text_tokens(text),
+        Item::Reasoning { json, text, .. } => {
+            json.as_deref().map_or(0, text_tokens) + text.as_deref().map_or(0, text_tokens)
+        }
+        Item::ToolCall {
+            tool_name,
+            arguments,
+            ..
+        } => text_tokens(tool_name) + text_tokens(arguments),
+        Item::ToolResult {
+            output, images, ..
+        } => text_tokens(output) + images.len() * 1200,
+        Item::Boundary | Item::Usage(_) => 0,
+    }
+}
+
+/// Rough token estimate for a run of items.
+pub fn items_estimate_tokens(items: &[Item]) -> usize {
+    items.iter().map(item_estimate_tokens).sum()
+}
+
 /// Sum usage across every usage footer, including retired turns and
 /// compaction requests.
 pub fn usage_totals<'a>(items: impl IntoIterator<Item = &'a Item>) -> StreamUsage {

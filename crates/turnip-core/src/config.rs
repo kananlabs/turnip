@@ -199,6 +199,13 @@ pub const SETTINGS: &[Setting] = &[
         Kind::Int,
     ),
     setting(
+        "compact.keep_recent",
+        "TURNIP_COMPACT_KEEP_RECENT",
+        Some("20000"),
+        "Recent tokens kept verbatim when compacting; 0 summarizes the whole context.",
+        Kind::Tokens,
+    ),
+    setting(
         "no_session",
         "TURNIP_NO_SESSION",
         Some("auto"),

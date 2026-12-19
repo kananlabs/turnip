@@ -776,6 +776,7 @@ impl Repl {
         let result = {
             let Repl {
                 provider,
+                config,
                 signal,
                 session,
                 terminal,
@@ -796,6 +797,7 @@ impl Repl {
             compact::run(
                 session,
                 provider.as_ref(),
+                config,
                 &mut renderer,
                 signal,
                 instructions,

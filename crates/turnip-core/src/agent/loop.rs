@@ -4,7 +4,7 @@
 use std::time::Instant;
 
 use crate::config::Config;
-use crate::item::{Item, ItemOrigin};
+use crate::item::{items_estimate_tokens, Item, ItemOrigin};
 use crate::provider::{AbortSignal, Provider, StreamEvent, StreamObserver};
 use crate::tools::{ToolIo, ToolRegistry, ToolSink};
 
@@ -343,14 +343,14 @@ fn maybe_autocompact(
     if context_window <= 0 {
         return Ok(());
     }
-    let Some(last_input) = session.last_context_tokens() else {
-        return Ok(());
-    };
+    let last_input = session
+        .last_context_tokens()
+        .unwrap_or_else(|| items_estimate_tokens(session.context_items()) as i64);
     if last_input * 100 < context_window * threshold {
         return Ok(());
     }
     hooks.on_compaction(true);
-    let result = compact::run(session, provider, hooks, signal, None);
+    let result = compact::run(session, provider, config, hooks, signal, None);
     hooks.on_compaction(false);
     result.map(|_| ())
 }
