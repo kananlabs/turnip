@@ -58,6 +58,9 @@ impl Tool for ReadTool {
 
         let resolved = resolve_path(&self.env, path);
         let display = display_path(&self.env, &resolved);
+        if let Err(denied) = super::check_path(&self.env, &resolved, &display) {
+            return format!("error: {denied}");
+        }
         match std::fs::read(&resolved) {
             Err(error) => return format!("error: cannot read {display}: {error}"),
             Ok(bytes) => {

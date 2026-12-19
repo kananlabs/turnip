@@ -12,13 +12,29 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::{cap_output, Tool, ToolEnv, ToolIo};
+use super::{cap_output, config_patterns, glob_match, Tool, ToolEnv, ToolIo};
 use crate::provider::{ToolDef, ToolParam};
 
 const BASH_DESCRIPTION: &str = "Run a bash command and return its combined output.\n\n\
-    Working directory and environment are preserved between calls through the command itself: \
-    use absolute paths or `cd` within a single command. Long-running commands keep streaming; \
-    set timeout_seconds above the default for slow builds and tests.";
+    Working directory is preserved through the command itself: use absolute paths or `cd` \
+    within a single command. Commands receive a safe baseline environment plus variables \
+    allowed by configuration. Long-running commands keep streaming; set timeout_seconds above \
+    the default for slow builds and tests.";
+
+const BASELINE_ENV: &[&str] = &[
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "LANG",
+    "USERPROFILE",
+    "SystemRoot",
+    "ComSpec",
+    "PATHEXT",
+    "APPDATA",
+    "LOCALAPPDATA",
+];
 
 pub struct BashTool {
     pub env: ToolEnv,
@@ -84,10 +100,10 @@ impl BashTool {
         command
             .args(&args)
             .current_dir(&self.env.cwd)
-            .env("TURNIP_SHELL", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        apply_safe_env(&self.env, &mut command);
         // Put the shell in its own process group so terminating it also kills
         // commands it spawned, without touching the agent's terminal group.
         #[cfg(unix)]
@@ -148,6 +164,36 @@ impl BashTool {
             timed_out,
         )
     }
+}
+
+fn is_baseline_env(name: &str) -> bool {
+    BASELINE_ENV
+        .iter()
+        .any(|baseline| baseline.eq_ignore_ascii_case(name))
+        || name.starts_with("LC_")
+}
+
+fn allowed_env_key(name: &str, allow: &[String]) -> bool {
+    is_baseline_env(name) || allow.iter().any(|pattern| glob_match(pattern, name))
+}
+
+/// Keep provider credentials and unrelated host variables out of commands.
+fn apply_safe_env(env: &ToolEnv, command: &mut Command) {
+    command.env_clear();
+    let allow_value = env.config.str("bash.env_allow").unwrap_or_default();
+    let allow: Vec<String> = config_patterns(&allow_value)
+        .into_iter()
+        .map(String::from)
+        .collect();
+    for (key, value) in std::env::vars_os() {
+        let Some(name) = key.to_str() else {
+            continue;
+        };
+        if allowed_env_key(name, &allow) {
+            command.env(&key, &value);
+        }
+    }
+    command.env("TURNIP_SHELL", "1");
 }
 
 fn spawn_reader<R: Read + Send + 'static>(pipe: R, sender: mpsc::Sender<Vec<u8>>) {
@@ -309,6 +355,22 @@ mod tests {
         );
         assert!(!output.contains("never"));
         assert!(output.contains("timed out"));
+    }
+
+    #[test]
+    fn env_allowlist_filters_host_credentials() {
+        assert!(allowed_env_key("PATH", &[]));
+        assert!(allowed_env_key("LC_ALL", &[]));
+        assert!(!allowed_env_key("OPENAI_API_KEY", &[]));
+        assert!(!allowed_env_key("TURNIP_OPENAI_API_KEY", &[]));
+        assert!(allowed_env_key(
+            "MY_TOOL_VAR",
+            &["MY_*".to_string()]
+        ));
+        assert!(!allowed_env_key(
+            "OTHER_VAR",
+            &["MY_*".to_string()]
+        ));
     }
 
     #[test]

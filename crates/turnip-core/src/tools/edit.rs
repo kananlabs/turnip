@@ -74,6 +74,9 @@ impl Tool for EditTool {
 
         let resolved = resolve_path(&self.env, path);
         let display = display_path(&self.env, &resolved);
+        if let Err(denied) = super::check_path(&self.env, &resolved, &display) {
+            return format!("error: {denied}");
+        }
         let Ok(previous) = std::fs::read(&resolved) else {
             return format!("error: cannot read {display}");
         };

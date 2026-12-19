@@ -8,7 +8,7 @@ pub mod image_sniff;
 pub mod read;
 pub mod write;
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
@@ -148,11 +148,143 @@ impl ToolRegistry {
 pub(crate) fn resolve_path(env: &ToolEnv, path: &str) -> PathBuf {
     let expanded = shellexpand_home(env, path);
     let path = PathBuf::from(expanded);
-    if path.is_absolute() {
+    let path = if path.is_absolute() {
         path
     } else {
         env.cwd.join(path)
+    };
+    normalize_path(&path)
+}
+
+fn normalize_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
     }
+    normalized
+}
+
+/// Split a comma or newline separated configuration pattern list.
+pub(crate) fn config_patterns(value: &str) -> Vec<&str> {
+    value
+        .split([',', '\n'])
+        .map(str::trim)
+        .filter(|pattern| !pattern.is_empty())
+        .collect()
+}
+
+/// Match `pattern` against `text`: `**` matches across `/`, `*` stays within
+/// one path component, and `?` matches one non-separator character.
+pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
+    fn matches(pattern: &[char], text: &[char]) -> bool {
+        let Some((&first, rest)) = pattern.split_first() else {
+            return text.is_empty();
+        };
+        match first {
+            '*' => {
+                if rest.first() == Some(&'*') {
+                    let mut rest = rest;
+                    while rest.first() == Some(&'*') {
+                        rest = &rest[1..];
+                    }
+                    if rest.first() == Some(&'/') {
+                        let rest = &rest[1..];
+                        return matches(rest, text)
+                            || (0..text.len()).any(|index| {
+                                text[index] == '/' && matches(rest, &text[index + 1..])
+                            });
+                    }
+                    (0..=text.len()).any(|index| matches(rest, &text[index..]))
+                } else {
+                    for index in 0..=text.len() {
+                        if matches(rest, &text[index..]) {
+                            return true;
+                        }
+                        if index == text.len() || text[index] == '/' {
+                            break;
+                        }
+                    }
+                    false
+                }
+            }
+            '?' => {
+                !text.is_empty()
+                    && text[0] != '/'
+                    && matches(rest, &text[1..])
+            }
+            literal => {
+                !text.is_empty()
+                    && text[0] == literal
+                    && matches(rest, &text[1..])
+            }
+        }
+    }
+    let pattern: Vec<char> = pattern.chars().collect();
+    let text: Vec<char> = text.chars().collect();
+    matches(&pattern, &text)
+}
+
+fn pattern_paths(env: &ToolEnv, value: &str) -> Vec<String> {
+    config_patterns(value)
+        .into_iter()
+        .map(|pattern| {
+            let expanded = shellexpand_home(env, pattern);
+            let path = PathBuf::from(expanded);
+            let path = if path.is_absolute() {
+                path
+            } else {
+                env.cwd.join(path)
+            };
+            normalize_path(&path)
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect()
+}
+
+fn path_matches(pattern: &str, path: &str) -> bool {
+    if glob_match(pattern, path) {
+        return true;
+    }
+    !pattern.contains(['*', '?'])
+        && path
+            .strip_prefix(pattern)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Enforce the configured `path.allow` / `path.deny` policy for a file tool.
+pub(crate) fn check_path(
+    env: &ToolEnv,
+    resolved: &Path,
+    display: &str,
+) -> Result<(), String> {
+    let normalized = normalize_path(resolved);
+    let path = normalized.to_string_lossy().replace('\\', "/");
+    if let Some(allow) = env.config.str("path.allow") {
+        let patterns = pattern_paths(env, &allow);
+        if !patterns.is_empty() && !patterns.iter().any(|p| path_matches(p, &path)) {
+            return Err(format!(
+                "denied: {display} does not match any path.allow pattern"
+            ));
+        }
+    }
+    if let Some(deny) = env.config.str("path.deny") {
+        if let Some(pattern) = pattern_paths(env, &deny)
+            .into_iter()
+            .find(|pattern| path_matches(pattern, &path))
+        {
+            return Err(format!(
+                "denied: {display} matches path.deny pattern '{pattern}'"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The user's home directory, when the platform reports one.
@@ -201,4 +333,51 @@ pub(crate) fn cap_output(env: &ToolEnv, output: &str) -> String {
         cut.pop();
     }
     String::from_utf8(cut).expect("valid utf-8 after trimming")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    #[test]
+    fn globs_match_paths_and_separators() {
+        assert!(glob_match("*.rs", "main.rs"));
+        assert!(!glob_match("*.rs", "src/main.rs"));
+        assert!(glob_match("**/*.rs", "src/provider/main.rs"));
+        assert!(glob_match("src/**/main.rs", "src/main.rs"));
+        assert!(glob_match("src/?.rs", "src/a.rs"));
+        assert!(!glob_match("src/?.rs", "src/ab.rs"));
+    }
+
+    #[test]
+    fn path_policy_allows_and_denies() {
+        let cwd = std::env::temp_dir().join(format!(
+            "turnip-test-policy-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let mut config = Config::default();
+        config.set_run("path.deny", Some("secret, **/*.pem"));
+        let env = ToolEnv {
+            cwd: cwd.clone(),
+            config,
+        };
+        let denied = resolve_path(&env, "secret/key");
+        let display = display_path(&env, &denied);
+        assert!(check_path(&env, &denied, &display).is_err());
+        let pem = resolve_path(&env, "certs/server.pem");
+        let display = display_path(&env, &pem);
+        assert!(check_path(&env, &pem, &display).is_err());
+        let allowed = resolve_path(&env, "src/main.rs");
+        let display = display_path(&env, &allowed);
+        assert!(check_path(&env, &allowed, &display).is_ok());
+
+        let mut config = Config::default();
+        config.set_run("path.allow", Some("src/**"));
+        let env = ToolEnv { cwd, config };
+        let allowed = resolve_path(&env, "src/main.rs");
+        assert!(check_path(&env, &allowed, "src/main.rs").is_ok());
+        let outside = resolve_path(&env, "README.md");
+        assert!(check_path(&env, &outside, "README.md").is_err());
+    }
 }

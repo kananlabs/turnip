@@ -256,6 +256,27 @@ pub const SETTINGS: &[Setting] = &[
         "Shell used by the bash tool (default: bash on Unix; on Windows bash if available, else PowerShell).",
         Kind::String,
     ),
+    setting(
+        "bash.env_allow",
+        "TURNIP_BASH_ENV_ALLOW",
+        None,
+        "Comma-separated environment variable globs allowed through to bash beyond the safe baseline.",
+        Kind::String,
+    ),
+    setting(
+        "path.allow",
+        "TURNIP_PATH_ALLOW",
+        None,
+        "Comma-separated path globs the file tools may access; empty allows all paths.",
+        Kind::String,
+    ),
+    setting(
+        "path.deny",
+        "TURNIP_PATH_DENY",
+        None,
+        "Comma-separated path globs the file tools must not access.",
+        Kind::String,
+    ),
     Setting {
         key: "providers.openai-compatible.base_url",
         env: "TURNIP_OPENAI_BASE_URL",

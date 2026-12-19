@@ -47,6 +47,9 @@ impl Tool for WriteTool {
         };
         let resolved = resolve_path(&self.env, path);
         let display = display_path(&self.env, &resolved);
+        if let Err(denied) = super::check_path(&self.env, &resolved, &display) {
+            return format!("error: {denied}");
+        }
         let previous = std::fs::read_to_string(&resolved).ok();
         if let Some(parent) = resolved.parent() {
             if !parent.as_os_str().is_empty() && std::fs::create_dir_all(parent).is_err() {
