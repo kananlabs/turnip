@@ -203,6 +203,7 @@ pub struct ChatTranslator {
     usage: Option<StreamUsage>,
     response: Option<StreamResponse>,
     stop_reason: Option<String>,
+    terminal: bool,
     done_emitted: bool,
 }
 
@@ -225,6 +226,7 @@ impl ChatTranslator {
                 .and_then(Value::as_str)
                 .unwrap_or("provider error")
                 .to_string();
+            self.done_emitted = true;
             events.push(StreamEvent::Error {
                 message,
                 http_status: None,
@@ -279,6 +281,7 @@ impl ChatTranslator {
             }
             if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
                 self.stop_reason = Some(reason.to_string());
+                self.terminal = true;
             }
         }
         events
@@ -327,13 +330,29 @@ impl ChatTranslator {
         }
     }
 
-    /// The stream ended; emit end-of-call events and the final Done.
+    /// The wire sent the `[DONE]` sentinel; accept the stream even if the
+    /// server omitted a finish_reason chunk.
+    pub fn mark_done(&mut self) {
+        self.terminal = true;
+    }
+
+    /// The stream ended; emit end-of-call events and the final Done, or an
+    /// error when the connection closed before any terminal chunk.
     pub fn finish(&mut self) -> Vec<StreamEvent> {
         let mut events = Vec::new();
         if self.done_emitted {
             return events;
         }
         self.done_emitted = true;
+        if !self.terminal {
+            events.push(StreamEvent::Error {
+                message: "Chat Completions stream ended before a terminal chunk".into(),
+                http_status: None,
+                usage: self.usage,
+                response: self.response.clone(),
+            });
+            return events;
+        }
         for call in &self.calls {
             if call.started {
                 if let Some(id) = &call.id {
@@ -471,6 +490,28 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn translator_reports_premature_eof_as_error() {
+        let mut translator = ChatTranslator::default();
+        let events = translator.feed_chunk(&json!({
+            "choices": [{"index": 0, "delta": {"content": "partial"}, "finish_reason": null}]
+        }));
+        assert!(matches!(&events[0], StreamEvent::TextDelta { text } if text == "partial"));
+        let events = translator.finish();
+        assert!(matches!(
+            &events[0],
+            StreamEvent::Error { message, .. } if message.contains("terminal chunk")
+        ));
+    }
+
+    #[test]
+    fn translator_accepts_done_marker_without_finish_reason() {
+        let mut translator = ChatTranslator::default();
+        translator.mark_done();
+        let events = translator.finish();
+        assert!(matches!(&events[0], StreamEvent::Done { .. }));
     }
 
     #[test]

@@ -67,6 +67,10 @@ pub(crate) fn stream_request(
                 };
                 let Some(chunk) = chunk else { break };
                 for message in parser.feed(&chunk) {
+                    if message.data.trim() == "[DONE]" {
+                        translator.mark_done();
+                        continue;
+                    }
                     let Ok(value) = serde_json::from_str::<Value>(&message.data) else {
                         continue;
                     };
