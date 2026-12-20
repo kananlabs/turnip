@@ -31,6 +31,8 @@ settings and `TURNIP_*` environment variables.
 
 Sessions are saved as JSONL. Use `--continue` to resume the latest session for
 this directory, `--resume PATH` to pick one, or `--fork PATH` to start a copy.
+In the REPL, `/fork` lets you pick a past turn to branch from; `/fork N` forks
+after turn N.
 
 ## Development
 

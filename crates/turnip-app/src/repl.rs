@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use turnip_core::agent::{self, compact, TurnHooks, TurnOutcome};
 use turnip_core::config::TriState;
-use turnip_core::item::{usage_totals, StreamUsage};
+use turnip_core::item::{usage_totals, Item, StreamUsage};
 use turnip_core::provider::{AbortSignal, Provider, ProviderDescriptor, StreamEvent};
 use turnip_core::session::{self, SessionLog};
 use turnip_core::tools::{ToolEnv, ToolRegistry};
@@ -586,7 +586,7 @@ impl Repl {
             "compact" => self.cmd_compact(rest),
             "undo" => self.cmd_undo(rest),
             "resume" => self.cmd_resume(rest),
-            "fork" => self.cmd_fork(),
+            "fork" => self.cmd_fork(rest),
             "usage" => self.cmd_usage(),
             "config" => self.cmd_config(rest),
             "session" => self.cmd_session(),
@@ -606,7 +606,7 @@ impl Repl {
             ("/effort [level]", "pick the reasoning effort (or off)"),
             ("/new", "start a fresh conversation"),
             ("/resume", "pick a recorded session for this directory"),
-            ("/fork", "branch the conversation into a new session file"),
+            ("/fork [turn]", "branch into a new session, optionally after turn N"),
             ("/undo [n]", "revert the last n user turns (default 1)"),
             ("/compact [note]", "summarize the conversation to free context"),
             ("/usage", "session token and cost totals"),
@@ -1027,12 +1027,83 @@ impl Repl {
         ));
     }
 
-    fn cmd_fork(&mut self) {
+    fn cmd_fork(&mut self, rest: &str) {
+        if self.session_log.is_none() {
+            self.push_note("session recording is off; nothing to fork");
+            return;
+        }
+        let count = self.session.user_turn_count();
+        let keep = if rest.trim().is_empty() {
+            if count == 0 {
+                self.push_note("conversation has no user turns to fork");
+                return;
+            }
+            let mut items = Vec::with_capacity(count);
+            let mut turn = 0usize;
+            for item in self.session.context_items() {
+                if !item.is_typed_prompt() {
+                    continue;
+                }
+                turn += 1;
+                let text = match item {
+                    Item::User { text, .. } => text.as_str(),
+                    _ => "",
+                };
+                let summary = turnip_core::text::prompt_summary(text, 60);
+                let label = if summary.is_empty() {
+                    format!("Turn {turn}: (no text)")
+                } else {
+                    format!("Turn {turn}: {summary}")
+                };
+                let detail = if turn == count {
+                    format!("keep {turn}/{count} · current tip")
+                } else {
+                    format!("keep {turn}/{count} turns")
+                };
+                items.push(picker::PickerItem {
+                    id: turn.to_string(),
+                    label,
+                    detail: Some(detail),
+                });
+            }
+            items.reverse();
+            match picker::pick(&mut self.terminal, "Fork from a turn", items, "") {
+                Ok(Some(id)) => match id.parse::<usize>() {
+                    Ok(keep) => keep,
+                    Err(_) => return,
+                },
+                _ => return,
+            }
+        } else {
+            match rest.trim().parse::<usize>() {
+                Ok(keep) if (1..=count).contains(&keep) => keep,
+                Ok(_) => {
+                    self.push_note(&format!("conversation has {count} user turn(s)"));
+                    return;
+                }
+                Err(_) => {
+                    self.push_line(StyledLine::styled(
+                        format!("invalid turn number '{}'", rest.trim()),
+                        LineStyle {
+                            error: true,
+                            ..Default::default()
+                        },
+                    ));
+                    return;
+                }
+            }
+        };
+        self.fork_at(keep);
+    }
+
+    fn fork_at(&mut self, keep: usize) {
         let Some(log) = &self.session_log else {
             self.push_note("session recording is off; nothing to fork");
             return;
         };
         let source = log.path().to_path_buf();
+        let count = self.session.user_turn_count();
+        let cut = self.session.user_turn_cut(keep);
         let meta = turnip_core::session::SessionMeta {
             id: self.session.session_id.clone(),
             cwd: self.cwd.to_string_lossy().into_owned(),
@@ -1041,7 +1112,7 @@ impl Repl {
             model_label: self.session.model_label.clone(),
             effort: self.session.effort.clone(),
         };
-        match session::fork_file(&source, &self.session.items, &meta) {
+        match session::fork_file(&source, &self.session.items[..cut], &meta) {
             Ok(path) => {
                 if let Some(log) = SessionLog::resume(
                     &path,
@@ -1049,11 +1120,18 @@ impl Repl {
                     self.session.model.as_deref(),
                     self.session.model_label.as_deref(),
                     self.session.effort.as_deref(),
-                    self.session.items.len(),
+                    cut,
                 ) {
+                    self.session.items.truncate(cut);
+                    self.session.retired.clear();
                     self.session.session_id = log.meta.id.clone();
                     self.session_log = Some(log);
-                    self.push_note(&format!("forked into {}", path.display()));
+                    let suffix = if keep < count {
+                        format!(" (kept {keep} of {count} turns)")
+                    } else {
+                        String::new()
+                    };
+                    self.push_note(&format!("forked into {}{suffix}", path.display()));
                 } else {
                     self.push_line(StyledLine::styled(
                         format!("cannot reopen forked session {}", path.display()),

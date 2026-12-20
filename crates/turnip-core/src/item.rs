@@ -335,12 +335,13 @@ pub fn items_user_turn_cut_from(
     for (index, item) in items.iter().enumerate().skip(start) {
         if item.is_typed_prompt() {
             if seen == keep_user_turns {
-                // Cut before the boundary that precedes this prompt.
-                return items[start..index]
-                    .iter()
-                    .rposition(|i| matches!(i, Item::Boundary))
-                    .map(|at| start + at)
-                    .unwrap_or(index);
+                // Cut before a boundary immediately preceding this prompt;
+                // never jump back across the previous turn's response.
+                return if index > start && matches!(items[index - 1], Item::Boundary) {
+                    index - 1
+                } else {
+                    index
+                };
             }
             seen += 1;
         }
@@ -454,6 +455,20 @@ mod tests {
         assert_eq!(items_user_turn_cut(&items, 2), 6);
         assert_eq!(items_user_turn_cut(&items, 3), items.len());
         assert_eq!(items_user_turn_cut(&items, 10), items.len());
+    }
+
+    #[test]
+    fn user_turn_cut_handles_prompt_before_boundary() {
+        let items = vec![
+            Item::user("one"),
+            Item::Boundary,
+            Item::assistant("a1"),
+            Item::user("two"),
+            Item::Boundary,
+            Item::assistant("a2"),
+        ];
+        assert_eq!(items_user_turn_cut(&items, 1), 3);
+        assert_eq!(items_user_turn_cut(&items, 2), items.len());
     }
 
     #[test]
