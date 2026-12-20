@@ -350,9 +350,16 @@ fn maybe_autocompact(
         return Ok(());
     };
     let threshold = config.int_or("compact.threshold", 85).clamp(1, 100);
-    let context_window = config
-        .tokens_or("context_limit", 0)
-        .max(provider.model_info(&model).map(|i| i.context_window).unwrap_or(0));
+    let configured_window = config.tokens_or("context_limit", 0);
+    let provider_window = provider
+        .model_info(&model)
+        .map(|info| info.context_window)
+        .unwrap_or(0);
+    let context_window = if configured_window > 0 {
+        configured_window
+    } else {
+        provider_window
+    };
     if context_window <= 0 {
         return Ok(());
     }
@@ -498,6 +505,85 @@ mod tests {
                 ("c3".into(), ItemOrigin::Skipped),
             ]
         );
+    }
+
+    #[test]
+    fn context_limit_override_can_lower_the_window() {
+        use crate::model::ModelInfo;
+        use crate::provider::{Context, Provider, StreamEvent, StreamObserver};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        struct StubProvider {
+            window: i64,
+            calls: Arc<AtomicUsize>,
+        }
+
+        impl Provider for StubProvider {
+            fn id(&self) -> &str { "stub" }
+            fn display_name(&self) -> &str { "Stub" }
+            fn default_model(&self) -> Option<String> { Some("m".into()) }
+            fn model_label(&self, model: &str) -> String { model.to_string() }
+            fn default_effort(&self) -> Option<String> { None }
+            fn list_efforts(&self, _model: &str) -> Vec<String> { Vec::new() }
+            fn model_info(&self, _model: &str) -> Option<ModelInfo> {
+                Some(ModelInfo {
+                    id: "m".into(),
+                    context_window: self.window,
+                    ..Default::default()
+                })
+            }
+            fn is_local(&self) -> bool { false }
+            fn list_models(&self) -> Result<Vec<ModelInfo>, String> { Ok(Vec::new()) }
+            fn stream(
+                &self,
+                _context: &Context,
+                _model: &str,
+                observer: &mut dyn StreamObserver,
+            ) -> crate::Result<()> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                if !observer.on_event(StreamEvent::TextDelta { text: "summary".into() }) {
+                    return Err(crate::CoreError::Aborted);
+                }
+                if !observer.on_event(StreamEvent::Done {
+                    stop_reason: Some("stop".into()),
+                    usage: crate::item::StreamUsage::default(),
+                    response: None,
+                }) {
+                    return Err(crate::CoreError::Aborted);
+                }
+                Ok(())
+            }
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let provider = StubProvider {
+            window: 100_000,
+            calls: Arc::clone(&calls),
+        };
+        let mut config = Config::default();
+        config.set_run("context_limit", Some("100"));
+        config.set_run("compact.keep_recent", Some("0"));
+        let mut session = session();
+        session.model = Some("m".into());
+        session.items.push(Item::user("x".repeat(400)));
+        session.items.push(Item::assistant("y".repeat(400)));
+        let mut hooks = Hooks {
+            deny_first: false,
+            deny_second: false,
+            interrupt_tick: false,
+            seen: 0,
+        };
+        maybe_autocompact(
+            &mut session,
+            &provider,
+            &config,
+            &mut hooks,
+            &AbortSignal::new(),
+        )
+        .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(matches!(session.items.last(), Some(Item::Assistant { .. }) | Some(Item::User { origin: ItemOrigin::CompactSeed, .. })));
     }
 
     #[test]
