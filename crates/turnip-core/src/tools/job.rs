@@ -164,6 +164,7 @@ pub struct JobStore {
 struct StoreInner {
     next_id: u32,
     jobs: HashMap<u32, Arc<Job>>,
+    foreground_spills: Vec<PathBuf>,
 }
 
 impl JobStore {
@@ -173,8 +174,16 @@ impl JobStore {
             inner: Mutex::new(StoreInner {
                 next_id: 1,
                 jobs: HashMap::new(),
+                foreground_spills: Vec::new(),
             }),
         }
+    }
+
+    /// Adopt a foreground spill file so it is removed when this tool registry
+    /// is dropped.
+    pub(crate) fn track_foreground_spill(&self, path: &Path) {
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        inner.foreground_spills.push(path.to_path_buf());
     }
 
     pub(crate) fn spawn(
@@ -252,6 +261,9 @@ impl Drop for JobStore {
                 }
             }
             let _ = fs::remove_file(&job.output_path);
+        }
+        for path in &inner.foreground_spills {
+            let _ = fs::remove_file(path);
         }
     }
 }

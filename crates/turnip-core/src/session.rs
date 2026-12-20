@@ -655,10 +655,24 @@ pub fn prune_expired(cwd: &Path, retention_days: i64) {
         let Ok(metadata) = entry.metadata() else {
             continue;
         };
-        if let Ok(modified) = metadata.modified() {
-            if modified < cutoff {
-                let _ = std::fs::remove_file(entry.path());
+        let path = entry.path();
+        if metadata.is_dir() {
+            let Ok(children) = std::fs::read_dir(&path) else {
+                continue;
+            };
+            for child in children.flatten() {
+                let Ok(child_meta) = child.metadata() else {
+                    continue;
+                };
+                if child_meta.modified().is_ok_and(|modified| modified < cutoff) {
+                    let _ = std::fs::remove_file(child.path());
+                }
             }
+            let _ = std::fs::remove_dir(&path);
+            continue;
+        }
+        if metadata.modified().is_ok_and(|modified| modified < cutoff) {
+            let _ = std::fs::remove_file(path);
         }
     }
 }

@@ -182,7 +182,7 @@ impl BashTool {
         }
         drop(sender);
 
-        let mut capture = ForegroundOutput::new(&self.env.cwd);
+        let mut capture = ForegroundOutput::new(&self.env.cwd, Some(&self.jobs));
         let mut timed_out = false;
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         loop {
@@ -215,18 +215,20 @@ impl BashTool {
 /// model result.
 const FOREGROUND_MEMORY_LIMIT: usize = 1024 * 1024;
 
-struct ForegroundOutput {
+struct ForegroundOutput<'a> {
     bytes: Vec<u8>,
     spill: Option<(PathBuf, File)>,
     spill_dir: PathBuf,
+    owner: Option<&'a JobStore>,
 }
 
-impl ForegroundOutput {
-    fn new(cwd: &std::path::Path) -> ForegroundOutput {
+impl<'a> ForegroundOutput<'a> {
+    fn new(cwd: &std::path::Path, owner: Option<&'a JobStore>) -> ForegroundOutput<'a> {
         ForegroundOutput {
             bytes: Vec::new(),
             spill: None,
             spill_dir: jobs_dir(cwd),
+            owner,
         }
     }
 
@@ -247,6 +249,9 @@ impl ForegroundOutput {
             if let Ok(mut file) = crate::private::create_private_read_write(&path) {
                 if file.write_all(&self.bytes).is_ok() && file.write_all(chunk).is_ok() {
                     self.bytes.clear();
+                    if let Some(owner) = self.owner {
+                        owner.track_foreground_spill(&path);
+                    }
                     self.spill = Some((path, file));
                     spilled = true;
                 }
@@ -553,6 +558,7 @@ mod tests {
             bytes: Vec::new(),
             spill: None,
             spill_dir: dir.join("spill"),
+            owner: None,
         };
         let chunk = vec![b'a'; 64 * 1024];
         for _ in 0..20 {
@@ -579,10 +585,38 @@ mod tests {
             bytes: Vec::new(),
             spill: None,
             spill_dir: dir.join("spill"),
+            owner: None,
         };
         capture.push(&vec![b'x'; FOREGROUND_MEMORY_LIMIT + 10]);
         let output = capture.finish(&env);
         assert!(output.len() <= 16, "output len {}", output.len());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn foreground_spill_is_removed_with_its_owner() {
+        let dir = std::env::temp_dir().join(format!(
+            "turnip-test-spill-owner-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = JobStore::new(dir.clone());
+        let spill_path = {
+            let mut capture = ForegroundOutput {
+                bytes: Vec::new(),
+                spill: None,
+                spill_dir: dir.join("spill"),
+                owner: Some(&store),
+            };
+            capture.push(&vec![b'y'; FOREGROUND_MEMORY_LIMIT + 10]);
+            let (path, _) = capture.spill.as_ref().unwrap();
+            let path = path.clone();
+            assert!(path.exists());
+            path
+        };
+        assert!(spill_path.exists());
+        drop(store);
+        assert!(!spill_path.exists());
         std::fs::remove_dir_all(&dir).ok();
     }
 }
