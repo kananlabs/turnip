@@ -28,14 +28,13 @@ fn reasoning_header() -> StyledLine {
     StyledLine::styled(
         REASONING_HEADER,
         LineStyle {
-            dim: true,
-            italic: true,
             bold: true,
-            ..Default::default()
+            ..reasoning_style()
         },
     )
 }
 
+/// Thinking traces, including the label, are rendered as a dim italic aside.
 fn reasoning_style() -> LineStyle {
     LineStyle {
         dim: true,
@@ -1972,7 +1971,9 @@ mod tests {
     fn reasoning_preview_is_labeled_and_keeps_recent_lines() {
         let lines = reasoning_preview_lines("one\n\ntwo\nthree\nfour\nfive", 30);
         assert_eq!(lines[0].text, "✻ Thinking");
+        assert!(lines[0].style.dim && lines[0].style.italic && lines[0].style.bold);
         assert!(lines[1..].iter().all(|line| line.text.starts_with("│ ")));
+        assert!(lines[1..].iter().all(|line| line.style.dim && line.style.italic));
         assert!(!lines.iter().any(|line| line.text.contains("one")));
         assert!(lines.iter().any(|line| line.text.contains("five")));
         assert!(reasoning_preview_lines(" \n ", 30).is_empty());
