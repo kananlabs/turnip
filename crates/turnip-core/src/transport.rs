@@ -77,6 +77,19 @@ impl From<StreamRequestError> for HttpError {
     }
 }
 
+fn percent_encode(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        let keep = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
+        if keep {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
 /// Retry/backoff policy, resolved from configuration.
 #[derive(Debug, Clone)]
 pub struct RetryPolicy {
@@ -201,6 +214,50 @@ impl HttpTransport {
         if let Some(body) = body {
             request = request.json(body);
         }
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
+        }
+        let response = request
+            .send()
+            .map_err(|e| HttpError::new(e.to_string(), None))?;
+        let status = response.status();
+        let text = response
+            .text()
+            .map_err(|e| HttpError::new(e.to_string(), None))?;
+        if !status.is_success() {
+            return Err(HttpError::new(
+                crate::provider::api_error_message(&text),
+                Some(status.as_u16()),
+            ));
+        }
+        Ok(text)
+    }
+
+    /// POST an `application/x-www-form-urlencoded` body (OAuth device flow).
+    pub fn request_form(
+        &self,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        form: &[(&str, &str)],
+        timeout: Option<Duration>,
+    ) -> std::result::Result<String, HttpError> {
+        let mut body = String::new();
+        for (index, (key, value)) in form.iter().enumerate() {
+            if index > 0 {
+                body.push('&');
+            }
+            body.push_str(&percent_encode(key));
+            body.push('=');
+            body.push_str(&percent_encode(value));
+        }
+        let mut request = self.client.post(url).header(
+            "Content-Type",
+            "application/x-www-form-urlencoded",
+        );
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        request = request.body(body);
         if let Some(timeout) = timeout {
             request = request.timeout(timeout);
         }
@@ -394,6 +451,16 @@ mod tests {
         let mut parser = SseParser::new();
         assert!(parser.feed(b"data: he").is_empty());
         assert_eq!(parser.feed(b"llo\n\n").len(), 1);
+    }
+
+    #[test]
+    fn form_encoding_escapes_reserved_characters() {
+        assert_eq!(percent_encode("Iv1.abc-_.~"), "Iv1.abc-_.~");
+        assert_eq!(
+            percent_encode("urn:ietf:params:oauth:grant-type:device_code"),
+            "urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code"
+        );
+        assert_eq!(percent_encode("a b+c"), "a%20b%2Bc");
     }
 
     #[test]

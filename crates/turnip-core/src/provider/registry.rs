@@ -5,9 +5,11 @@
 use std::time::Duration;
 
 use super::chat::ChatDialect;
+use super::copilot::{CopilotOptions, CopilotProvider};
 use super::http::{HttpProvider, MetadataApi, ResolvedEndpoint};
 use super::messages::MessagesDialect;
 use super::{Api, Provider, ProviderDescriptor};
+use crate::auth;
 use crate::config::{parse_bool, Config};
 use crate::transport::HttpTransport;
 
@@ -33,6 +35,7 @@ pub struct DefSpec {
     pub max_tokens: i64,
     pub metadata_api: MetadataApi,
     pub strict_signatures: bool,
+    pub oauth: bool,
     pub unconfigured_reason: Option<&'static str>,
     pub default_model: Option<&'static str>,
 }
@@ -61,6 +64,7 @@ const fn def(
         max_tokens: 16_384,
         metadata_api: MetadataApi::OpenAi,
         strict_signatures: true,
+        oauth: false,
         unconfigured_reason: None,
         default_model: None,
     }
@@ -77,6 +81,11 @@ pub static DEFS: &[DefSpec] = &[
         efforts: &["minimal", "low", "medium", "high", "xhigh"],
         metadata_api: MetadataApi::Anthropic,
         ..def("anthropic", "Anthropic", Api::Messages, Some("https://api.anthropic.com/v1"), Some("ANTHROPIC_API_KEY"))
+    },
+    DefSpec {
+        oauth: true,
+        base_url: Some("https://api.individual.githubcopilot.com"),
+        ..def("github-copilot", "GitHub Copilot", Api::ChatCompletions, Some("https://api.individual.githubcopilot.com"), Some("COPILOT_GITHUB_TOKEN"))
     },
     DefSpec {
         extra_headers: Some(
@@ -217,6 +226,7 @@ fn descriptor_of(config: &Config, spec: &DefSpec) -> ProviderDescriptor {
         base_url,
         api_key_env: spec.api_key_env.map(String::from),
         local: spec.local,
+        oauth: spec.oauth,
         unconfigured_reason,
     }
 }
@@ -253,6 +263,29 @@ pub fn build(config: &Config, descriptor: &ProviderDescriptor, transport: HttpTr
     let max_tokens = provider_leaf(config, id, "max_tokens")
         .and_then(|v| v.parse().ok())
         .unwrap_or_else(|| spec.map(|s| s.max_tokens).unwrap_or(16_384));
+
+    if descriptor.oauth {
+        let token = match api_key {
+            Some(key) => CopilotProvider::static_token(key),
+            None => CopilotProvider::oauth_token(auth::credential_path()),
+        };
+        let options = CopilotOptions {
+            id: id.clone(),
+            display_name: descriptor.display_name.clone(),
+            base_url_override: provider_leaf(config, id, "base_url"),
+            extra_headers: provider_leaf(config, id, "extra_headers").or_else(|| {
+                spec.and_then(|s| s.extra_headers).map(String::from)
+            }),
+            extra_body: provider_leaf(config, id, "extra_body").or_else(|| {
+                spec.and_then(|s| s.extra_body).map(String::from)
+            }),
+            max_tokens,
+            default_model: provider_leaf(config, id, "model").or_else(|| {
+                spec.and_then(|s| s.default_model.map(String::from))
+            }),
+        };
+        return Some(Box::new(CopilotProvider::new(transport, token, options)));
+    }
 
     let endpoint = ResolvedEndpoint {
         id: id.clone(),
@@ -349,6 +382,26 @@ pub fn availability(
             .clone()
             .unwrap_or_else(|| "no base_url configured".into()));
     };
+    if descriptor.oauth {
+        let has_key = provider_leaf(config, &descriptor.id, "api_key").is_some()
+            || descriptor
+                .api_key_env
+                .as_deref()
+                .is_some_and(|env| api_key_from_env(env).is_some());
+        let has_credential =
+            auth::read_credential(&auth::credential_path(), &descriptor.id).is_some();
+        if has_key || has_credential {
+            return Ok(());
+        }
+        let env = descriptor
+            .api_key_env
+            .as_deref()
+            .unwrap_or("COPILOT_GITHUB_TOKEN");
+        return Err(format!(
+            "not logged in — run `turnip login {}` or set {env}",
+            descriptor.id
+        ));
+    }
     if descriptor.local {
         let url = format!("{base_url}/models");
         let mut headers = std::collections::BTreeMap::new();

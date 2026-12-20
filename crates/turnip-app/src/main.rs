@@ -5,10 +5,25 @@ mod oneshot;
 mod repl;
 mod term;
 
-use clap::Parser;
+use std::io::{self, Write};
+
+use clap::{Parser, Subcommand};
 use turnip_core::session;
 
 use bootstrap::{App, Selection};
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Log in to a subscription provider
+    Login {
+        /// Provider id (default: github-copilot)
+        #[arg(default_value = "github-copilot")]
+        provider: String,
+        /// GitHub Enterprise URL/domain (default: github.com)
+        #[arg(long)]
+        enterprise: Option<String>,
+    },
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -18,6 +33,8 @@ use bootstrap::{App, Selection};
     disable_help_subcommand = true
 )]
 struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
     /// Run one prompt non-interactively and exit
     #[arg(short, long, value_name = "PROMPT")]
     prompt: Option<String>,
@@ -69,6 +86,13 @@ struct Cli {
 
 fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
+    if let Some(Command::Login {
+        provider,
+        enterprise,
+    }) = &cli.command
+    {
+        return login(provider, enterprise.as_deref());
+    }
     if cli.list_sessions {
         return list_sessions();
     }
@@ -133,6 +157,58 @@ fn main() -> std::process::ExitCode {
             None => return std::process::ExitCode::from(1),
         };
         std::process::ExitCode::from(oneshot::run(&mut app, prompt) as u8)
+    }
+}
+
+/// `turnip login`: authenticate a subscription provider.
+fn login(provider: &str, enterprise: Option<&str>) -> std::process::ExitCode {
+    if provider != "github-copilot" {
+        eprintln!(
+            "turnip: unknown login provider '{provider}' (supported: github-copilot)"
+        );
+        return std::process::ExitCode::from(1);
+    }
+    let config = turnip_core::Config::load();
+    let transport = turnip_core::provider::registry::transport_from_config(&config);
+    let enterprise = match enterprise {
+        Some(domain) => domain.to_string(),
+        None => {
+            print!("GitHub Enterprise URL/domain (blank for github.com): ");
+            let _ = io::stdout().flush();
+            let mut line = String::new();
+            if io::stdin().read_line(&mut line).is_err() {
+                eprintln!("turnip: cannot read from stdin");
+                return std::process::ExitCode::from(1);
+            }
+            line.trim().to_string()
+        }
+    };
+    let mut notify = |message: &str| println!("{message}");
+    match turnip_core::provider::copilot::login(
+        &transport,
+        (!enterprise.is_empty()).then_some(enterprise.as_str()),
+        &mut notify,
+    ) {
+        Ok(credential) => {
+            let path = turnip_core::auth::credential_path();
+            match turnip_core::auth::write_credential(&path, "github-copilot", &credential) {
+                Ok(()) => {
+                    println!(
+                        "Logged in to GitHub Copilot; credentials saved to {}",
+                        path.display()
+                    );
+                    std::process::ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("turnip: {error}");
+                    std::process::ExitCode::from(1)
+                }
+            }
+        }
+        Err(error) => {
+            eprintln!("turnip: {error}");
+            std::process::ExitCode::from(1)
+        }
     }
 }
 

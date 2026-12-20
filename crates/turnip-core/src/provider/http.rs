@@ -11,8 +11,95 @@ use super::chat::{self, ChatDialect};
 use super::messages::{self, MessagesDialect};
 use super::{headers_from_json, Api, Context, Provider, StreamEvent, StreamObserver};
 use crate::model::ModelInfo;
-use crate::transport::{HttpTransport, RetryObserver, SseParser, StreamRequestError, Tick};
+use crate::transport::{
+    HttpError, HttpTransport, RetryObserver, SseParser, StreamRequestError, Tick,
+};
 use crate::{CoreError, Result};
+
+/// Result of establishing a streaming request. Failed HTTP attempts are
+/// returned so caller-specific auth can refresh and retry once.
+pub(crate) enum WireOutcome {
+    Completed,
+    Http(HttpError),
+}
+
+pub(crate) fn emit_all(
+    events: Vec<StreamEvent>,
+    observer: &mut dyn StreamObserver,
+) -> Result<()> {
+    for event in events {
+        if !observer.on_event(event) {
+            return Err(CoreError::Aborted);
+        }
+    }
+    Ok(())
+}
+
+/// Drive one SSE request over `api`, translating events to `observer`.
+pub(crate) fn stream_request(
+    transport: &HttpTransport,
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    body: &Value,
+    api: Api,
+    observer: &mut dyn StreamObserver,
+) -> Result<WireOutcome> {
+    let reader = {
+        let mut retry_observer = StreamRetry { observer };
+        match transport.post_sse(url, headers, body, &mut retry_observer) {
+            Ok(reader) => reader,
+            Err(StreamRequestError::Aborted) => return Err(CoreError::Aborted),
+            Err(StreamRequestError::Http(error)) => {
+                return Ok(WireOutcome::Http(error));
+            }
+        }
+    };
+    let idle_timeout_ms = transport.policy.idle_timeout_ms;
+    match api {
+        Api::ChatCompletions => {
+            let mut translator = chat::ChatTranslator::default();
+            let mut parser = SseParser::new();
+            loop {
+                let chunk = {
+                    let mut tick = ObserverTick { observer };
+                    reader.next_chunk(&mut tick, idle_timeout_ms)?
+                };
+                let Some(chunk) = chunk else { break };
+                for message in parser.feed(&chunk) {
+                    let Ok(value) = serde_json::from_str::<Value>(&message.data) else {
+                        continue;
+                    };
+                    emit_all(translator.feed_chunk(&value), observer)?;
+                }
+            }
+            emit_all(translator.finish(), observer)?;
+        }
+        Api::Messages => {
+            let mut translator = messages::MessagesTranslator::default();
+            let mut parser = SseParser::new();
+            loop {
+                let chunk = {
+                    let mut tick = ObserverTick { observer };
+                    reader.next_chunk(&mut tick, idle_timeout_ms)?
+                };
+                let Some(chunk) = chunk else { break };
+                for message in parser.feed(&chunk) {
+                    let Ok(value) = serde_json::from_str::<Value>(&message.data) else {
+                        continue;
+                    };
+                    let (events, finished) =
+                        translator.feed(message.event.as_deref(), &value);
+                    emit_all(events, observer)?;
+                    if finished {
+                        return Ok(WireOutcome::Completed);
+                    }
+                }
+            }
+            emit_all(translator.finish(), observer)?;
+        }
+    }
+    Ok(WireOutcome::Completed)
+}
 
 /// Which `/models` listing dialect an endpoint speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,14 +178,6 @@ impl HttpProvider {
         }
     }
 
-    fn emit_all(&self, events: Vec<StreamEvent>, observer: &mut dyn StreamObserver) -> Result<()> {
-        for event in events {
-            if !observer.on_event(event) {
-                return Err(CoreError::Aborted);
-            }
-        }
-        Ok(())
-    }
 
     fn list_models_openai(&self, headers: &BTreeMap<String, String>) -> std::result::Result<Vec<ModelInfo>, String> {
         let url = format!("{}/models", self.endpoint.base_url);
@@ -252,65 +331,23 @@ impl Provider for HttpProvider {
         headers.insert("Accept".into(), "text/event-stream".into());
         let url = self.stream_url();
 
-        let mut retry_observer = StreamRetry { observer };
-        let reader = match self
-            .transport
-            .post_sse(&url, &headers, &body, &mut retry_observer)
-        {
-            Ok(reader) => reader,
-            Err(StreamRequestError::Aborted) => return Err(CoreError::Aborted),
-            Err(StreamRequestError::Http(error)) => {
+        match stream_request(
+            &self.transport,
+            &url,
+            &headers,
+            &body,
+            self.endpoint.api,
+            observer,
+        )? {
+            WireOutcome::Completed => Ok(()),
+            WireOutcome::Http(error) => {
                 let _ = observer.on_event(StreamEvent::Error {
                     message: error.to_string(),
                     http_status: error.status,
                     usage: None,
                     response: None,
                 });
-                return Ok(());
-            }
-        };
-
-        let idle_timeout_ms = self.transport.policy.idle_timeout_ms;
-        match self.endpoint.api {
-            Api::ChatCompletions => {
-                let mut translator = chat::ChatTranslator::default();
-                let mut parser = SseParser::new();
-                loop {
-                    let chunk = {
-                        let mut tick = ObserverTick { observer };
-                        reader.next_chunk(&mut tick, idle_timeout_ms)?
-                    };
-                    let Some(chunk) = chunk else { break };
-                    for message in parser.feed(&chunk) {
-                        let Ok(value) = serde_json::from_str::<Value>(&message.data) else {
-                            continue;
-                        };
-                        self.emit_all(translator.feed_chunk(&value), observer)?;
-                    }
-                }
-                self.emit_all(translator.finish(), observer)
-            }
-            Api::Messages => {
-                let mut translator = messages::MessagesTranslator::default();
-                let mut parser = SseParser::new();
-                loop {
-                    let chunk = {
-                        let mut tick = ObserverTick { observer };
-                        reader.next_chunk(&mut tick, idle_timeout_ms)?
-                    };
-                    let Some(chunk) = chunk else { break };
-                    for message in parser.feed(&chunk) {
-                        let Ok(value) = serde_json::from_str::<Value>(&message.data) else {
-                            continue;
-                        };
-                        let (events, finished) = translator.feed(message.event.as_deref(), &value);
-                        self.emit_all(events, observer)?;
-                        if finished {
-                            return Ok(());
-                        }
-                    }
-                }
-                self.emit_all(translator.finish(), observer)
+                Ok(())
             }
         }
     }

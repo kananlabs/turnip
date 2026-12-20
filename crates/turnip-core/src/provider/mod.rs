@@ -3,6 +3,7 @@
 //! format and wire responses back into events.
 
 pub mod chat;
+pub mod copilot;
 pub mod http;
 pub mod messages;
 pub mod registry;
@@ -302,6 +303,9 @@ pub struct ProviderDescriptor {
     pub base_url: Option<String>,
     pub api_key_env: Option<String>,
     pub local: bool,
+    /// Uses OAuth device-flow credentials instead of only an API key.
+    #[serde(default)]
+    pub oauth: bool,
     /// Why the provider cannot be used when unconfigured.
     pub unconfigured_reason: Option<String>,
 }
@@ -315,6 +319,7 @@ impl Default for ProviderDescriptor {
             base_url: None,
             api_key_env: None,
             local: false,
+            oauth: false,
             unconfigured_reason: None,
         }
     }
