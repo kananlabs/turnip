@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use super::chat::{self, ChatDialect};
 use super::http::{stream_request, WireOutcome};
 use super::messages::{self, MessagesDialect};
+use super::responses::{self, ResponsesDialect};
 use super::{headers_from_json, Api, Context, Provider, StreamEvent, StreamObserver};
 use crate::auth::{self, OAuthCredential};
 use crate::effort::EffortSet;
@@ -382,7 +383,6 @@ fn enable_pending_models(
             {
                 return None;
             }
-            copilot_model_api(id)?;
             Some(id.to_string())
         })
         .collect();
@@ -435,20 +435,20 @@ pub fn login(
 }
 
 /// Pick the wire API for a Copilot model id. Claude 4/5 models use Anthropic
-/// Messages; GPT, Grok, OSWE, and MAI models require the Responses API, which
-/// turnip does not implement yet, so they return `None` here.
-pub fn copilot_model_api(model: &str) -> Option<Api> {
+/// Messages; GPT, Grok, OSWE, and MAI models use OpenAI Responses; other
+/// chat models use Chat Completions.
+pub fn copilot_model_api(model: &str) -> Api {
     if is_claude_copilot(model) {
-        return Some(Api::Messages);
+        return Api::Messages;
     }
     if model.starts_with("gpt-")
         || model.starts_with("grok-")
         || model.starts_with("oswe")
         || model.starts_with("mai-")
     {
-        return None;
+        return Api::Responses;
     }
-    Some(Api::ChatCompletions)
+    Api::ChatCompletions
 }
 
 fn is_claude_copilot(model: &str) -> bool {
@@ -493,9 +493,7 @@ pub fn parse_copilot_catalog(value: &Value, base_url: &str) -> Vec<ModelInfo> {
         if policy_state == Some("disabled") {
             continue;
         }
-        let Some(api) = copilot_model_api(id) else {
-            continue;
-        };
+        let api = copilot_model_api(id);
         let mut info = ModelInfo::new(id);
         info.description = entry
             .get("name")
@@ -537,10 +535,19 @@ pub fn parse_copilot_catalog(value: &Value, base_url: &str) -> Vec<ModelInfo> {
                 info.efforts = EffortSet::from_iter(values.into_iter());
             }
         }
-        if info.efforts.values.is_empty() && api == Api::Messages {
-            info.efforts = EffortSet::from_iter(
-                ["minimal", "low", "medium", "high", "xhigh"].into_iter(),
-            );
+        if info.efforts.values.is_empty() {
+            match api {
+                Api::Messages => {
+                    info.efforts = EffortSet::from_iter(
+                        ["minimal", "low", "medium", "high", "xhigh"].into_iter(),
+                    );
+                }
+                Api::Responses => {
+                    info.efforts =
+                        EffortSet::from_iter(["low", "medium", "high"].into_iter());
+                }
+                Api::ChatCompletions => {}
+            }
         }
         let picker = entry
             .get("model_picker_enabled")
@@ -739,6 +746,13 @@ impl CopilotProvider {
         if api == Api::Messages {
             headers.insert("anthropic-version".into(), "2023-06-01".into());
         }
+        if api == Api::Responses && !context.session_id.is_empty() {
+            headers.insert("session-id".into(), context.session_id.to_string());
+            headers.insert(
+                "x-client-request-id".into(),
+                context.session_id.to_string(),
+            );
+        }
         headers.insert(
             "X-Initiator".into(),
             if last_item_is_user(context.items) {
@@ -787,6 +801,7 @@ fn stream_url(base_url: &str, api: Api) -> String {
                 format!("{base}/v1/messages")
             }
         }
+        Api::Responses => format!("{base}/responses"),
     }
 }
 
@@ -820,13 +835,16 @@ impl Provider for CopilotProvider {
                 return info.efforts.values;
             }
         }
-        if copilot_model_api(model) == Some(Api::Messages) {
-            ["minimal", "low", "medium", "high", "xhigh"]
+        match copilot_model_api(model) {
+            Api::Messages => ["minimal", "low", "medium", "high", "xhigh"]
                 .iter()
                 .map(|level| level.to_string())
-                .collect()
-        } else {
-            Vec::new()
+                .collect(),
+            Api::Responses => ["low", "medium", "high"]
+                .iter()
+                .map(|level| level.to_string())
+                .collect(),
+            Api::ChatCompletions => Vec::new(),
         }
     }
 
@@ -866,18 +884,7 @@ impl Provider for CopilotProvider {
         model: &str,
         observer: &mut dyn StreamObserver,
     ) -> Result<()> {
-        let Some(api) = copilot_model_api(model) else {
-            let _ = observer.on_event(StreamEvent::Error {
-                message: format!(
-                    "GitHub Copilot serves model '{model}' only through the OpenAI Responses API, \
-                     which turnip does not support yet"
-                ),
-                http_status: None,
-                usage: None,
-                response: None,
-            });
-            return Ok(());
-        };
+        let api = copilot_model_api(model);
         let mut force_refresh = false;
         for attempt in 0..2 {
             let session = self.session(force_refresh).map_err(CoreError::message)?;
@@ -897,6 +904,13 @@ impl Provider for CopilotProvider {
                     &MessagesDialect {
                         max_tokens: self.max_tokens,
                         strict_signatures: true,
+                    },
+                ),
+                Api::Responses => responses::build_body(
+                    context,
+                    model,
+                    &ResponsesDialect {
+                        provider: self.id.clone(),
                     },
                 ),
             };
@@ -943,23 +957,19 @@ mod tests {
 
     #[test]
     fn routes_copilot_models_by_family() {
-        assert_eq!(
-            copilot_model_api("claude-sonnet-4.6"),
-            Some(Api::Messages)
-        );
-        assert_eq!(
-            copilot_model_api("claude-opus-5"),
-            Some(Api::Messages)
-        );
+        assert_eq!(copilot_model_api("claude-sonnet-4.6"), Api::Messages);
+        assert_eq!(copilot_model_api("claude-opus-5"), Api::Messages);
         assert_eq!(
             copilot_model_api("gemini-3-flash-preview"),
-            Some(Api::ChatCompletions)
+            Api::ChatCompletions
         );
-        assert_eq!(copilot_model_api("gpt-5.3-codex"), None);
-        assert_eq!(copilot_model_api("grok-code-fast-1"), None);
+        assert_eq!(copilot_model_api("gpt-5.3-codex"), Api::Responses);
+        assert_eq!(copilot_model_api("grok-code-fast-1"), Api::Responses);
+        assert_eq!(copilot_model_api("oswe-v1"), Api::Responses);
+        assert_eq!(copilot_model_api("mai-code-1"), Api::Responses);
         assert_eq!(
             copilot_model_api("claude-3.5-sonnet"),
-            Some(Api::ChatCompletions)
+            Api::ChatCompletions
         );
     }
 
@@ -1048,7 +1058,10 @@ mod tests {
         });
         let models = parse_copilot_catalog(&value, DEFAULT_BASE_URL);
         let ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
-        assert_eq!(ids, vec!["claude-sonnet-4.6", "gemini-3-flash-preview"]);
+        assert_eq!(
+            ids,
+            vec!["claude-sonnet-4.6", "gpt-5.3-codex", "gemini-3-flash-preview"]
+        );
         let claude = &models[0];
         assert_eq!(claude.context_window, 1_000_000);
         assert_eq!(claude.max_output, 64_000);
@@ -1123,6 +1136,10 @@ mod tests {
         assert_eq!(
             stream_url("https://proxy.example/v1/", Api::Messages),
             "https://proxy.example/v1/messages"
+        );
+        assert_eq!(
+            stream_url("https://api.individual.githubcopilot.com", Api::Responses),
+            "https://api.individual.githubcopilot.com/responses"
         );
     }
 }

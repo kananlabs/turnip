@@ -74,7 +74,7 @@ const fn def(
 pub static DEFS: &[DefSpec] = &[
     DefSpec {
         efforts: &["low", "medium", "high"],
-        ..def("openai", "OpenAI", Api::ChatCompletions, Some("https://api.openai.com/v1"), Some("OPENAI_API_KEY"))
+        ..def("openai", "OpenAI", Api::Responses, Some("https://api.openai.com/v1"), Some("OPENAI_API_KEY"))
     },
     DefSpec {
         api: Api::Messages,
@@ -171,6 +171,7 @@ pub fn descriptors(config: &Config) -> Vec<ProviderDescriptor> {
         }
         let api = match provider_leaf(config, &name, "api").as_deref() {
             Some("messages") | Some("anthropic-messages") => Api::Messages,
+            Some("responses") | Some("openai-responses") => Api::Responses,
             _ => Api::ChatCompletions,
         };
         let base_url = provider_leaf(config, &name, "base_url");
@@ -220,6 +221,7 @@ fn descriptor_of(config: &Config, spec: &DefSpec) -> ProviderDescriptor {
             .unwrap_or_else(|| spec.display_name.to_string()),
         api: match provider_leaf(config, spec.id, "api").as_deref() {
             Some("messages") | Some("anthropic-messages") => Api::Messages,
+            Some("responses") | Some("openai-responses") => Api::Responses,
             Some("chat") | Some("completions") | Some("openai-completions") => Api::ChatCompletions,
             _ => spec.api,
         },
@@ -329,7 +331,7 @@ pub fn build(config: &Config, descriptor: &ProviderDescriptor, transport: HttpTr
             Some("openai") => MetadataApi::OpenAi,
             _ => spec.map(|s| s.metadata_api).unwrap_or(match api {
                 Api::Messages => MetadataApi::Anthropic,
-                Api::ChatCompletions => MetadataApi::OpenAi,
+                Api::ChatCompletions | Api::Responses => MetadataApi::OpenAi,
             }),
         },
     };

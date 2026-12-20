@@ -7,6 +7,7 @@ pub mod copilot;
 pub mod http;
 pub mod messages;
 pub mod registry;
+pub mod responses;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,6 +48,8 @@ pub enum Api {
     ChatCompletions,
     /// Anthropic-compatible Messages.
     Messages,
+    /// OpenAI-compatible Responses.
+    Responses,
 }
 
 /// One JSON Schema property advertised for a tool.

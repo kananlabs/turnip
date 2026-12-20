@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use super::chat::{self, ChatDialect};
 use super::messages::{self, MessagesDialect};
+use super::responses::{self, ResponsesDialect};
 use super::{headers_from_json, Api, Context, Provider, StreamEvent, StreamObserver};
 use crate::model::ModelInfo;
 use crate::transport::{
@@ -97,6 +98,28 @@ pub(crate) fn stream_request(
             }
             emit_all(translator.finish(), observer)?;
         }
+        Api::Responses => {
+            let mut translator = responses::ResponsesTranslator::default();
+            let mut parser = SseParser::new();
+            loop {
+                let chunk = {
+                    let mut tick = ObserverTick { observer };
+                    reader.next_chunk(&mut tick, idle_timeout_ms)?
+                };
+                let Some(chunk) = chunk else { break };
+                for message in parser.feed(&chunk) {
+                    let Ok(value) = serde_json::from_str::<Value>(&message.data) else {
+                        continue;
+                    };
+                    let (events, finished) = translator.feed(&value);
+                    emit_all(events, observer)?;
+                    if finished {
+                        return Ok(WireOutcome::Completed);
+                    }
+                }
+            }
+            emit_all(translator.finish(), observer)?;
+        }
     }
     Ok(WireOutcome::Completed)
 }
@@ -164,6 +187,15 @@ impl HttpProvider {
                 }
                 headers.insert("anthropic-version".into(), "2023-06-01".into());
             }
+            Api::Responses => {
+                if let Some(key) = &self.endpoint.api_key {
+                    headers.insert("Authorization".into(), format!("Bearer {key}"));
+                }
+                if !session_id.is_empty() {
+                    headers.insert("session-id".into(), session_id.to_string());
+                    headers.insert("x-client-request-id".into(), session_id.to_string());
+                }
+            }
         }
         for (name, value) in headers_from_json(self.endpoint.extra_headers.as_deref(), session_id) {
             headers.insert(name, value);
@@ -175,6 +207,7 @@ impl HttpProvider {
         match self.endpoint.api {
             Api::ChatCompletions => format!("{}/chat/completions", self.endpoint.base_url),
             Api::Messages => format!("{}/messages", self.endpoint.base_url),
+            Api::Responses => format!("{}/responses", self.endpoint.base_url),
         }
     }
 
@@ -319,13 +352,15 @@ impl Provider for HttpProvider {
         let mut body = match self.endpoint.api {
             Api::ChatCompletions => chat::build_body(context, model, &self.endpoint.chat),
             Api::Messages => messages::build_body(context, model, &self.endpoint.messages),
+            Api::Responses => responses::build_body(
+                context,
+                model,
+                &ResponsesDialect {
+                    provider: self.endpoint.id.clone(),
+                },
+            ),
         };
-        match self.endpoint.api {
-            Api::ChatCompletions => {
-                chat::merge_extra_body(&mut body, self.endpoint.extra_body.as_deref())
-            }
-            Api::Messages => chat::merge_extra_body(&mut body, self.endpoint.extra_body.as_deref()),
-        }
+        chat::merge_extra_body(&mut body, self.endpoint.extra_body.as_deref());
 
         let mut headers = self.auth_headers(context.session_id);
         headers.insert("Accept".into(), "text/event-stream".into());
