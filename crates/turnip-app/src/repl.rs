@@ -22,19 +22,8 @@ const STREAM_FRAME: Duration = Duration::from_millis(30);
 /// Spinner frame interval.
 const SPINNER_INTERVAL_MS: u128 = 90;
 const REASONING_TAIL_LINES: usize = 4;
-const REASONING_HEADER: &str = "✻ Thinking";
 
-fn reasoning_header() -> StyledLine {
-    StyledLine::styled(
-        REASONING_HEADER,
-        LineStyle {
-            bold: true,
-            ..reasoning_style()
-        },
-    )
-}
-
-/// Thinking traces, including the label, are rendered as a dim italic aside.
+/// Thinking traces are rendered as a dim italic aside.
 fn reasoning_style() -> LineStyle {
     LineStyle {
         dim: true,
@@ -43,33 +32,33 @@ fn reasoning_style() -> LineStyle {
     }
 }
 
-/// Format a completed reasoning block as a labeled, guttered aside so it is
-/// visually distinct from assistant prose and preserved in scrollback.
+/// Format a completed reasoning block as an aside so it is visually
+/// distinct from assistant prose and preserved in scrollback.
 fn reasoning_block_lines(text: &str, width: usize) -> Vec<StyledLine> {
-    let mut lines = vec![reasoning_header()];
-    let body_width = width.saturating_sub(2).max(1);
+    let mut lines = Vec::new();
+    let body_width = width.max(1);
     let style = reasoning_style();
     for raw in text.trim_matches('\n').split('\n') {
         if raw.trim().is_empty() {
-            lines.push(StyledLine::styled("│", style));
+            lines.push(StyledLine::styled("", style));
             continue;
         }
         for row in turnip_core::text::wrap_line(raw, body_width) {
-            lines.push(StyledLine::styled(format!("│ {row}"), style));
+            lines.push(StyledLine::styled(row, style));
         }
     }
     lines
 }
 
 /// Show the newest few lines of an in-progress reasoning block in the live
-/// region, using the same label and gutter as the committed block.
+/// region, using the same style as the committed block.
 fn reasoning_preview_lines(text: &str, width: usize) -> Vec<StyledLine> {
     if text.trim().is_empty() {
         return Vec::new();
     }
-    let mut lines = vec![reasoning_header()];
+    let mut lines = Vec::new();
     let style = reasoning_style();
-    let body_width = width.saturating_sub(2).max(1);
+    let body_width = width.max(1);
     let tail: Vec<&str> = text
         .lines()
         .filter(|line| !line.trim().is_empty())
@@ -78,10 +67,7 @@ fn reasoning_preview_lines(text: &str, width: usize) -> Vec<StyledLine> {
         .collect();
     for line in tail.into_iter().rev() {
         lines.push(StyledLine::styled(
-            format!(
-                "│ {}",
-                turnip_core::text::truncate_columns(line, body_width)
-            ),
+            turnip_core::text::truncate_columns(line, body_width),
             style,
         ));
     }
@@ -1530,8 +1516,8 @@ impl<'a> TurnRenderer<'a> {
                 }
             }
         }
-        // Active reasoning tail; committed reasoning uses the same labeled
-        // gutter style.
+        // Active reasoning tail; committed reasoning uses the same aside
+        // style.
         if self.show_reasoning {
             lines.extend(reasoning_preview_lines(&self.state.reasoning_text, width));
         }
@@ -2001,28 +1987,26 @@ mod tests {
     }
 
     #[test]
-    fn reasoning_trace_is_labeled_and_guttered() {
+    fn reasoning_trace_has_no_header_or_gutter() {
         let lines = reasoning_block_lines("step one\n\nstep two", 40);
-        assert_eq!(lines[0].text, "✻ Thinking");
-        assert!(lines[0].style.dim && lines[0].style.italic && lines[0].style.bold);
-        let body = &lines[1..];
-        assert!(body.iter().all(|line| line.text.starts_with('│')));
-        assert!(body.iter().all(|line| line.style.dim && line.style.italic));
-        assert!(body.iter().any(|line| line.text == "│"));
-        assert!(body.iter().any(|line| line.text.contains("step two")));
+        assert!(!lines.iter().any(|line| line.text.contains("Thinking")));
+        assert!(lines.iter().all(|line| !line.text.starts_with('│')));
+        assert!(lines.iter().all(|line| line.style.dim && line.style.italic));
+        assert!(lines.iter().any(|line| line.text.is_empty()));
+        assert!(lines.iter().any(|line| line.text.starts_with("step one")));
+        assert!(lines.iter().any(|line| line.text.starts_with("step two")));
     }
 
     #[test]
-    fn reasoning_preview_is_labeled_and_keeps_recent_lines() {
+    fn reasoning_preview_has_no_header_and_keeps_recent_lines() {
         let lines = reasoning_preview_lines("one\n\ntwo\nthree\nfour\nfive", 30);
-        assert_eq!(lines[0].text, "✻ Thinking");
-        assert!(lines[0].style.dim && lines[0].style.italic && lines[0].style.bold);
-        assert!(lines[1..].iter().all(|line| line.text.starts_with("│ ")));
+        assert!(!lines.iter().any(|line| line.text.contains("Thinking")));
         assert!(
-            lines[1..]
+            lines
                 .iter()
-                .all(|line| line.style.dim && line.style.italic)
+                .all(|line| !line.text.starts_with('│') && !line.text.starts_with(' '))
         );
+        assert!(lines.iter().all(|line| line.style.dim && line.style.italic));
         assert!(!lines.iter().any(|line| line.text.contains("one")));
         assert!(lines.iter().any(|line| line.text.contains("five")));
         assert!(reasoning_preview_lines(" \n ", 30).is_empty());
