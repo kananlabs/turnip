@@ -1189,7 +1189,15 @@ impl Repl {
             model_label: self.session.model_label.clone(),
             effort: self.session.effort.clone(),
         };
-        match session::fork_file(&source, &self.session.items[..cut], &meta) {
+        let mut retired = self.session.retired.clone();
+        retired.extend(self.session.items[cut..].iter().cloned());
+        match session::fork_file(
+            &source,
+            &self.session.items[..cut],
+            &retired,
+            self.session.worked_ms,
+            &meta,
+        ) {
             Ok(path) => {
                 if let Some(log) = SessionLog::resume(
                     &path,
@@ -1199,8 +1207,8 @@ impl Repl {
                     self.session.effort.as_deref(),
                     cut,
                 ) {
-                    self.session.items.truncate(cut);
-                    self.session.retired.clear();
+                    let dropped: Vec<Item> = self.session.items.split_off(cut);
+                    self.session.retired.extend(dropped);
                     self.session.session_id = log.meta.id.clone();
                     self.session_log = Some(log);
                     let suffix = if keep < count {

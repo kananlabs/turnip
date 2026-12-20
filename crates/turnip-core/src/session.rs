@@ -93,6 +93,12 @@ struct UserTurnRecord {
     elapsed_ms: i64,
 }
 
+/// Retired (non-context) item preserved for accounting, e.g. across forks.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RetiredRecord {
+    item: Item,
+}
+
 /// Control records in a session file, tagged by `type`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -101,6 +107,7 @@ enum LogRecord {
     Selection(SelectionRecord),
     Undo(UndoRecord),
     UserTurn(UserTurnRecord),
+    Retired(RetiredRecord),
 }
 
 enum ParsedRecord {
@@ -111,7 +118,7 @@ enum ParsedRecord {
 fn parse_record(value: Value) -> Option<ParsedRecord> {
     let kind = value.get("type").and_then(Value::as_str)?;
     match kind {
-        "session" | "selection" | "undo" | "user_turn" => {
+        "session" | "selection" | "undo" | "user_turn" | "retired" => {
             serde_json::from_value::<LogRecord>(value)
                 .ok()
                 .map(ParsedRecord::Control)
@@ -460,6 +467,9 @@ pub fn load_all(path: &Path) -> Result<SessionLoaded> {
                 loaded.worked_ms += turn.elapsed_ms;
                 loaded.last_user_turn_ms = turn.elapsed_ms;
             }
+            Some(ParsedRecord::Control(LogRecord::Retired(record))) => {
+                loaded.retired.push(record.item);
+            }
             Some(ParsedRecord::Item(item)) => loaded.items.push(item),
             None => continue,
         }
@@ -499,12 +509,14 @@ fn retire_incomplete_tail(items: &mut Vec<Item>, retired: &mut Vec<Item>) {
     }
 }
 
-/// Write `items` into a sibling session with a fresh identity and a
-/// `forked_from` header field, continuing from `selection`. Returns the new
-/// path.
+/// Write `items`, retired accounting, and elapsed time into a sibling session
+/// with a fresh identity and a `forked_from` header field, continuing from
+/// `selection`. Returns the new path.
 pub fn fork_file(
     source_path: &Path,
     items: &[Item],
+    retired: &[Item],
+    worked_ms: i64,
     selection: &SessionMeta,
 ) -> Result<PathBuf> {
     let Some(dir) = source_path.parent() else {
@@ -533,6 +545,24 @@ pub fn fork_file(
     )?;
     for item in items {
         writeln!(file, "{}", serde_json::to_string(item)?)?;
+    }
+    for item in retired {
+        writeln!(
+            file,
+            "{}",
+            serde_json::to_string(&LogRecord::Retired(RetiredRecord {
+                item: item.clone(),
+            }))?
+        )?;
+    }
+    if worked_ms > 0 {
+        writeln!(
+            file,
+            "{}",
+            serde_json::to_string(&LogRecord::UserTurn(UserTurnRecord {
+                elapsed_ms: worked_ms,
+            }))?
+        )?;
     }
     Ok(path)
 }
@@ -896,6 +926,31 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         let _resumed = SessionLog::resume(&path, "openai", Some("gpt"), None, None, 1).unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn fork_preserves_retired_accounting_and_timing() {
+        let dir = std::env::temp_dir().join(format!("turnip-fork-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("20250101T000000Z-00000000-0000-0000-0000-000000000003.jsonl");
+        std::fs::write(&source, "{}\n").unwrap();
+        let meta = SessionMeta {
+            id: "new".into(),
+            cwd: dir.to_string_lossy().into_owned(),
+            provider: Some("openai".into()),
+            model: Some("gpt".into()),
+            model_label: None,
+            effort: None,
+        };
+        let items = vec![Item::user("kept")];
+        let retired = vec![Item::assistant("dropped")];
+        let forked = fork_file(&source, &items, &retired, 4200, &meta).unwrap();
+        let loaded = load_all(&forked).unwrap();
+        assert_eq!(loaded.items.len(), 1);
+        assert_eq!(loaded.retired.len(), 1);
+        assert_eq!(loaded.worked_ms, 4200);
+        assert_eq!(loaded.meta.provider.as_deref(), Some("openai"));
         std::fs::remove_dir_all(&dir).ok();
     }
 

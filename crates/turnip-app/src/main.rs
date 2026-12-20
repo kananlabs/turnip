@@ -156,7 +156,13 @@ fn main() -> std::process::ExitCode {
             {
                 meta.provider = Some(provider);
             }
-            match session::fork_file(std::path::Path::new(source), &loaded.items, &meta) {
+            match session::fork_file(
+                std::path::Path::new(source),
+                &loaded.items,
+                &loaded.retired,
+                loaded.worked_ms,
+                &meta,
+            ) {
                 Ok(forked) => {
                     if let Err(error) = app.load_session(&forked) {
                         eprintln!("turnip: {error}");
