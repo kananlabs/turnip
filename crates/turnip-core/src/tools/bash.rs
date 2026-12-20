@@ -268,24 +268,61 @@ impl ForegroundOutput {
         if let Some((path, mut file)) = self.spill.take() {
             let _ = file.flush();
             let length = file.metadata().map(|meta| meta.len()).unwrap_or(0);
-            let take = length.min(cap as u64) as usize;
-            let mut head = vec![0u8; take];
-            let _ = file
-                .seek(SeekFrom::Start(0))
-                .and_then(|_| file.read_exact(&mut head));
-            let mut tail = vec![0u8; take];
-            let _ = file
-                .seek(SeekFrom::Start(length - take as u64))
-                .and_then(|_| file.read_exact(&mut tail));
-            let mut combined = head;
-            combined.extend_from_slice(b"\n...[truncated]\n...\n");
-            combined.extend_from_slice(&tail);
-            let text = crate::text::sanitize_utf8(&combined);
-            let capped = cap_output(env, &text);
-            return format!("{capped}\n[full output saved to {}]", path.display());
+            let note = format!("\n[full output saved to {}]", path.display());
+            if note.len() >= cap {
+                return cap_string(&note, cap);
+            }
+            let content_budget = cap - note.len();
+            const MARKER: &[u8] = b"\n...[truncated]\n...\n";
+            let combined = if length <= content_budget as u64 {
+                let mut all = vec![0u8; length as usize];
+                let _ = file
+                    .seek(SeekFrom::Start(0))
+                    .and_then(|_| file.read_exact(&mut all));
+                all
+            } else if content_budget > MARKER.len() {
+                let usable = content_budget - MARKER.len();
+                let head_len = usable / 2;
+                let tail_len = usable - head_len;
+                let mut head = vec![0u8; head_len];
+                let _ = file
+                    .seek(SeekFrom::Start(0))
+                    .and_then(|_| file.read_exact(&mut head));
+                let mut tail = vec![0u8; tail_len];
+                let _ = file
+                    .seek(SeekFrom::Start(length - tail_len as u64))
+                    .and_then(|_| file.read_exact(&mut tail));
+                head.extend_from_slice(MARKER);
+                head.extend_from_slice(&tail);
+                head
+            } else {
+                let mut head = vec![0u8; content_budget];
+                let _ = file
+                    .seek(SeekFrom::Start(0))
+                    .and_then(|_| file.read_exact(&mut head));
+                head
+            };
+            let mut text = crate::text::sanitize_utf8(&combined);
+            if text.len() > content_budget {
+                text = cap_string(&text, content_budget);
+            }
+            text.push_str(&note);
+            return text;
         }
         cap_output(env, &crate::text::sanitize_utf8(&self.bytes))
     }
+}
+
+/// Truncate `text` to at most `cap` bytes, preserving UTF-8 boundaries.
+fn cap_string(text: &str, cap: usize) -> String {
+    if text.len() <= cap {
+        return text.to_string();
+    }
+    let mut cut = crate::text::truncate_head_tail(text.as_bytes(), cap);
+    while std::str::from_utf8(&cut).is_err() {
+        cut.pop();
+    }
+    String::from_utf8(cut).unwrap_or_default()
 }
 
 fn is_baseline_env(name: &str) -> bool {
@@ -501,5 +538,51 @@ mod tests {
         let mut io = ToolIo::quiet();
         let output = tool.run(&serde_json::json!({}), &mut io);
         assert!(output.starts_with("error:"));
+    }
+
+    #[test]
+    fn spilled_output_respects_cap_including_saved_path_note() {
+        let dir = std::env::temp_dir().join(format!(
+            "turnip-test-spill-cap-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut env = env();
+        env.config.set_run("tool_output_cap", Some("200"));
+        let mut capture = ForegroundOutput {
+            bytes: Vec::new(),
+            spill: None,
+            spill_dir: dir.join("spill"),
+        };
+        let chunk = vec![b'a'; 64 * 1024];
+        for _ in 0..20 {
+            capture.push(&chunk);
+        }
+        assert!(capture.spill.is_some());
+        let output = capture.finish(&env);
+        assert!(output.len() <= 200, "output len {}", output.len());
+        assert!(output.contains("[full output saved to "), "{output:?}");
+        assert!(output.ends_with(']'), "{output:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn spilled_output_note_alone_respects_tiny_cap() {
+        let dir = std::env::temp_dir().join(format!(
+            "turnip-test-spill-tiny-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut env = env();
+        env.config.set_run("tool_output_cap", Some("16"));
+        let mut capture = ForegroundOutput {
+            bytes: Vec::new(),
+            spill: None,
+            spill_dir: dir.join("spill"),
+        };
+        capture.push(&vec![b'x'; FOREGROUND_MEMORY_LIMIT + 10]);
+        let output = capture.finish(&env);
+        assert!(output.len() <= 16, "output len {}", output.len());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

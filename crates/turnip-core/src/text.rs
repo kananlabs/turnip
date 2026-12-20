@@ -70,6 +70,9 @@ pub fn truncate_head_tail(bytes: &[u8], cap: usize) -> Vec<u8> {
         return bytes.to_vec();
     }
     const MARKER: &[u8] = b"\n...[truncated]\n...\n";
+    if cap <= MARKER.len() {
+        return bytes[..cap].to_vec();
+    }
     let budget = cap.saturating_sub(MARKER.len());
     let head = budget / 2;
     let tail = budget - head;
@@ -241,6 +244,8 @@ mod tests {
         assert!(cut.windows(11).any(|w| w == b"[truncated]"));
         assert_eq!(cut.first(), Some(&0));
         assert_eq!(cut.last(), Some(&99));
+        let tiny = truncate_head_tail(&data, 8);
+        assert_eq!(tiny.len(), 8);
     }
 
     #[test]
