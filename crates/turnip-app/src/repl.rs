@@ -109,7 +109,6 @@ pub struct Repl {
     config: Config,
     cwd: std::path::PathBuf,
     session_log: Option<SessionLog>,
-    signal: AbortSignal,
     state: RenderState,
     /// Prompt submitted while a turn was running; sent right after it.
     queued_prompt: Option<String>,
@@ -248,7 +247,6 @@ impl Repl {
             config,
             cwd,
             session_log: app.session_log.take(),
-            signal: AbortSignal::new(),
             state: RenderState::new(),
             queued_prompt: None,
             quit: false,
@@ -371,13 +369,14 @@ impl Repl {
         self.state.reset_turn();
         let _ = self.terminal.hide_cursor();
         let (markdown, show_reasoning) = (self.markdown, self.show_reasoning);
+        // Cancellation is per turn: Ctrl+C must not poison later prompts.
+        let signal = AbortSignal::new();
 
         let outcome = {
             let Repl {
                 provider,
                 tools,
                 config,
-                signal,
                 session,
                 terminal,
                 editor,
@@ -389,7 +388,7 @@ impl Repl {
                 terminal,
                 editor,
                 state,
-                signal,
+                signal: &signal,
                 queued_prompt,
                 markdown,
                 show_reasoning,
@@ -401,7 +400,7 @@ impl Repl {
                 tools,
                 config,
                 &mut renderer,
-                signal,
+                &signal,
             );
             renderer.finish(outcome)
         };
@@ -914,11 +913,11 @@ impl Repl {
         self.state.reset_turn();
         let instructions = if note.is_empty() { None } else { Some(note) };
         let (markdown, show_reasoning) = (self.markdown, self.show_reasoning);
+        let signal = AbortSignal::new();
         let result = {
             let Repl {
                 provider,
                 config,
-                signal,
                 session,
                 terminal,
                 editor,
@@ -930,7 +929,7 @@ impl Repl {
                 terminal,
                 editor,
                 state,
-                signal,
+                signal: &signal,
                 queued_prompt,
                 markdown,
                 show_reasoning,
@@ -941,7 +940,7 @@ impl Repl {
                 provider.as_ref(),
                 config,
                 &mut renderer,
-                signal,
+                &signal,
                 instructions,
             )
         };

@@ -212,6 +212,21 @@ class TuiTests(unittest.TestCase):
             app.send(b"/quit\r")
             app.exit()
 
+    def test_interrupt_then_next_prompt_completes(self):
+        with App(self.url, 40, 12) as app:
+            app.until("› ".encode())
+            app.send(b"slow\r")
+            app.until(b"sleep 5")
+            app.send(b"\x03")
+            app.until(b"(interrupted)")
+            app.idle()
+            app.send(b"hello\r")
+            output = app.until(b"Done.")
+            self.assertIn(b"hello-from-tool", output)
+            app.idle()
+            app.send(b"/quit\r")
+            app.exit()
+
 
 if __name__ == "__main__":
     if not BINARY.is_file():

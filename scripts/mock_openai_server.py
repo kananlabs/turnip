@@ -10,6 +10,29 @@ import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 
+def last_user_text(body, field):
+    for item in reversed(body.get(field, [])):
+        if not isinstance(item, dict) or item.get("role") != "user":
+            continue
+        content = item.get("content")
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            return " ".join(
+                str(part.get("text", ""))
+                for part in content
+                if isinstance(part, dict)
+            )
+        return ""
+    return ""
+
+
+def turn_command(body, field):
+    if "slow" in last_user_text(body, field):
+        return "sleep 5"
+    return "echo hello-from-tool"
+
+
 def sse_chunk(delta=None, finish=None, usage=None):
     chunk = {"id": "chatcmpl-mock", "object": "chat.completion.chunk", "model": "mock-1"}
     if delta is not None or finish is not None:
@@ -49,6 +72,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": {"message": "not found"}})
             return
         saw_tool_result = any(m.get("role") == "tool" for m in body.get("messages", []))
+        command = turn_command(body, "messages")
 
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -74,7 +98,7 @@ class Handler(BaseHTTPRequestHandler):
             }]}))
             emit(sse_chunk({"tool_calls": [{
                 "index": 0,
-                "function": {"arguments": "{\"command\": \"echo hello-from-tool\"}"},
+                "function": {"arguments": json.dumps({"command": command})},
             }]}))
             emit(sse_chunk(delta={}, finish="tool_calls"))
             emit(sse_chunk(usage=usage))
@@ -91,6 +115,8 @@ class Handler(BaseHTTPRequestHandler):
             isinstance(item, dict) and item.get("type") == "function_call_output"
             for item in body.get("input", [])
         )
+        command = turn_command(body, "input")
+        arguments = json.dumps({"command": command})
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -152,7 +178,7 @@ class Handler(BaseHTTPRequestHandler):
             emit({
                 "type": "response.function_call_arguments.delta",
                 "output_index": 0,
-                "delta": "{\"command\": \"echo hello-from-tool\"}",
+                "delta": arguments,
             })
             emit({
                 "type": "response.output_item.done",
@@ -162,7 +188,7 @@ class Handler(BaseHTTPRequestHandler):
                     "id": "fc_1",
                     "call_id": "call_1",
                     "name": "bash",
-                    "arguments": "{\"command\": \"echo hello-from-tool\"}",
+                    "arguments": arguments,
                     "status": "completed",
                 },
             })
