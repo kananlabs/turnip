@@ -22,6 +22,72 @@ const STREAM_FRAME: Duration = Duration::from_millis(30);
 /// Spinner frame interval.
 const SPINNER_INTERVAL_MS: u128 = 90;
 const REASONING_TAIL_LINES: usize = 4;
+const REASONING_HEADER: &str = "✻ Thinking";
+
+fn reasoning_header() -> StyledLine {
+    StyledLine::styled(
+        REASONING_HEADER,
+        LineStyle {
+            dim: true,
+            italic: true,
+            bold: true,
+            ..Default::default()
+        },
+    )
+}
+
+fn reasoning_style() -> LineStyle {
+    LineStyle {
+        dim: true,
+        italic: true,
+        ..Default::default()
+    }
+}
+
+/// Format a completed reasoning block as a labeled, guttered aside so it is
+/// visually distinct from assistant prose and preserved in scrollback.
+fn reasoning_block_lines(text: &str, width: usize) -> Vec<StyledLine> {
+    let mut lines = vec![reasoning_header()];
+    let body_width = width.saturating_sub(2).max(1);
+    let style = reasoning_style();
+    for raw in text.trim_matches('\n').split('\n') {
+        if raw.trim().is_empty() {
+            lines.push(StyledLine::styled("│", style));
+            continue;
+        }
+        for row in turnip_core::text::wrap_line(raw, body_width) {
+            lines.push(StyledLine::styled(format!("│ {row}"), style));
+        }
+    }
+    lines
+}
+
+/// Show the newest few lines of an in-progress reasoning block in the live
+/// region, using the same label and gutter as the committed block.
+fn reasoning_preview_lines(text: &str, width: usize) -> Vec<StyledLine> {
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut lines = vec![reasoning_header()];
+    let style = reasoning_style();
+    let body_width = width.saturating_sub(2).max(1);
+    let tail: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .rev()
+        .take(REASONING_TAIL_LINES)
+        .collect();
+    for line in tail.into_iter().rev() {
+        lines.push(StyledLine::styled(
+            format!(
+                "│ {}",
+                turnip_core::text::truncate_columns(line, body_width)
+            ),
+            style,
+        ));
+    }
+    lines
+}
 
 /// The stream channels that write to the scrollback during a turn. Blocks
 /// of different kinds are separated by exactly one blank line, whatever
@@ -1300,16 +1366,7 @@ impl<'a> TurnRenderer<'a> {
         if !self.show_reasoning || text.trim().is_empty() {
             return;
         }
-        let aside = LineStyle {
-            dim: true,
-            italic: true,
-            ..Default::default()
-        };
-        let trimmed = text.trim_matches('\n');
-        let lines: Vec<StyledLine> = trimmed
-            .lines()
-            .map(|line| StyledLine::styled(line.to_string(), aside))
-            .collect();
+        let lines = reasoning_block_lines(&text, self.terminal_width());
         self.commit_block(Channel::Reasoning, lines);
     }
 
@@ -1426,28 +1483,10 @@ impl<'a> TurnRenderer<'a> {
                 }
             }
         }
-        // Active reasoning tail, dimmed and italic; the full block is
-        // committed once reasoning ends.
-        if self.show_reasoning && !self.state.reasoning_text.is_empty() {
-            let aside = LineStyle {
-                dim: true,
-                italic: true,
-                ..Default::default()
-            };
-            let tail: Vec<&str> = self
-                .state
-                .reasoning_text
-                .lines()
-                .filter(|line| !line.is_empty())
-                .rev()
-                .take(REASONING_TAIL_LINES)
-                .collect();
-            for line in tail.into_iter().rev() {
-                lines.push(StyledLine::styled(
-                    turnip_core::text::truncate_columns(line, width),
-                    aside,
-                ));
-            }
+        // Active reasoning tail; committed reasoning uses the same labeled
+        // gutter style.
+        if self.show_reasoning {
+            lines.extend(reasoning_preview_lines(&self.state.reasoning_text, width));
         }
         // Running tool view: the call header, then live output rows with
         // hax's gutter — │ for settled rows, ╵ for the newest, still-open
@@ -1908,6 +1947,28 @@ mod tests {
             parse_config_args("path.deny src/**, secret"),
             (Some("path.deny"), Some("src/**, secret"))
         );
+    }
+
+    #[test]
+    fn reasoning_trace_is_labeled_and_guttered() {
+        let lines = reasoning_block_lines("step one\n\nstep two", 40);
+        assert_eq!(lines[0].text, "✻ Thinking");
+        assert!(lines[0].style.dim && lines[0].style.italic && lines[0].style.bold);
+        let body = &lines[1..];
+        assert!(body.iter().all(|line| line.text.starts_with('│')));
+        assert!(body.iter().all(|line| line.style.dim && line.style.italic));
+        assert!(body.iter().any(|line| line.text == "│"));
+        assert!(body.iter().any(|line| line.text.contains("step two")));
+    }
+
+    #[test]
+    fn reasoning_preview_is_labeled_and_keeps_recent_lines() {
+        let lines = reasoning_preview_lines("one\n\ntwo\nthree\nfour\nfive", 30);
+        assert_eq!(lines[0].text, "✻ Thinking");
+        assert!(lines[1..].iter().all(|line| line.text.starts_with("│ ")));
+        assert!(!lines.iter().any(|line| line.text.contains("one")));
+        assert!(lines.iter().any(|line| line.text.contains("five")));
+        assert!(reasoning_preview_lines(" \n ", 30).is_empty());
     }
 
     #[test]
