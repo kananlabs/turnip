@@ -10,7 +10,7 @@ name = "turnip"
 path = "src/main.rs"
 
 [dependencies]
-turnip-core = { path = "../turnip-core" }
+turnip-core = { version = "0.1.0", path = "../turnip-core" }
 serde_json = "1"
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.29"
