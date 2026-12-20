@@ -625,10 +625,16 @@ impl Repl {
                 return;
             }
             let active = self.session.provider_id.clone();
-            picker::pick(&mut self.terminal, "Choose a provider", items, &active)
-                .ok()
-                .flatten()
-                .and_then(|id| descriptors.into_iter().find(|d| d.id == id))
+            picker::pick_selected(
+                &mut self.terminal,
+                "Choose a provider",
+                items,
+                "",
+                Some(&active),
+            )
+            .ok()
+            .flatten()
+            .and_then(|id| descriptors.into_iter().find(|d| d.id == id))
         } else {
             match descriptors.into_iter().find(|d| d.id == rest) {
                 Some(descriptor) => Some(descriptor),

@@ -18,13 +18,14 @@ pub struct PickerItem {
     pub detail: Option<String>,
 }
 
-/// Filter `items` by a case-insensitive substring over label + detail.
+/// Filter `items` by a case-insensitive substring over id, label, or detail.
 fn matches(item: &PickerItem, filter: &str) -> bool {
     if filter.is_empty() {
         return true;
     }
     let filter = filter.to_ascii_lowercase();
-    item.label.to_ascii_lowercase().contains(&filter)
+    item.id.to_ascii_lowercase().contains(&filter)
+        || item.label.to_ascii_lowercase().contains(&filter)
         || item
             .detail
             .as_deref()
@@ -38,11 +39,29 @@ pub fn pick(
     items: Vec<PickerItem>,
     initial_filter: &str,
 ) -> io::Result<Option<String>> {
+    pick_selected(terminal, title, items, initial_filter, None)
+}
+
+/// Like [`pick`], but starts with the cursor on `selected_id` when present.
+pub fn pick_selected(
+    terminal: &mut Terminal,
+    title: &str,
+    items: Vec<PickerItem>,
+    initial_filter: &str,
+    selected_id: Option<&str>,
+) -> io::Result<Option<String>> {
     if items.is_empty() {
         return Ok(None);
     }
     let mut filter = initial_filter.to_string();
-    let mut cursor = 0usize;
+    let mut cursor = selected_id
+        .and_then(|id| {
+            items
+                .iter()
+                .filter(|item| matches(item, &filter))
+                .position(|item| item.id == id)
+        })
+        .unwrap_or(0);
 
     loop {
         let visible: Vec<&PickerItem> = items.iter().filter(|i| matches(i, &filter)).collect();
@@ -185,5 +204,33 @@ pub fn pick(
                 _ => {}
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(id: &str, label: &str, detail: Option<&str>) -> PickerItem {
+        PickerItem {
+            id: id.into(),
+            label: label.into(),
+            detail: detail.map(String::from),
+        }
+    }
+
+    #[test]
+    fn filters_by_id_label_or_detail() {
+        let copilot = item("github-copilot", "GitHub Copilot", None);
+        let openrouter = item(
+            "openrouter",
+            "OpenRouter",
+            Some("OPENROUTER_API_KEY is not set"),
+        );
+        assert!(matches(&copilot, "github-copilot"));
+        assert!(matches(&copilot, "copilot"));
+        assert!(matches(&openrouter, "openrouter"));
+        assert!(matches(&openrouter, "api_key"));
+        assert!(!matches(&copilot, "openrouter"));
     }
 }
