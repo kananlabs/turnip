@@ -4,13 +4,13 @@
 use std::time::Instant;
 
 use crate::config::Config;
-use crate::item::{items_estimate_tokens, Item, ItemOrigin};
+use crate::item::{Item, ItemOrigin, items_estimate_tokens};
 use crate::provider::{AbortSignal, Provider, StreamEvent, StreamObserver};
 use crate::tools::{ToolIo, ToolRegistry, ToolSink};
 
+use super::AgentSession;
 use super::compact;
 use super::turn::{PendingCall, SealedTurn, TurnAssembly};
-use super::AgentSession;
 
 /// Why a turn stopped.
 #[derive(Debug, Clone, PartialEq)]
@@ -73,12 +73,11 @@ pub fn run_user_turn(
     signal: &AbortSignal,
 ) -> TurnOutcome {
     let started = Instant::now();
-    let max_turns = config.int_or("max_turns", 0).max(0);
     let Some(model) = session.model.clone() else {
         return TurnOutcome::Error("no model selected".into());
     };
 
-    let outcome = round_trip_loop(session, provider, tools, config, hooks, signal, &model, max_turns);
+    let outcome = round_trip_loop(session, provider, tools, config, hooks, signal, &model);
 
     // Record the wall time of the completed user turn.
     session.add_worked(started.elapsed().as_millis() as i64);
@@ -93,16 +92,17 @@ fn round_trip_loop(
     hooks: &mut dyn TurnHooks,
     signal: &AbortSignal,
     model: &str,
-    max_turns: i64,
 ) -> TurnOutcome {
+    let max_turns = config.int_or("max_turns", 0).max(0);
     let mut round: i64 = 0;
     loop {
         // Compact automatically before a request that would overflow the
         // context window, so the model keeps answering instead of failing.
-        if config.bool_or("compact.auto", true) && round == 0 {
-            if let Err(error) = maybe_autocompact(session, provider, config, hooks, signal) {
-                return TurnOutcome::Error(error);
-            }
+        if config.bool_or("compact.auto", true)
+            && round == 0
+            && let Err(error) = maybe_autocompact(session, provider, config, hooks, signal)
+        {
+            return TurnOutcome::Error(error);
         }
 
         session.add_boundary();
@@ -199,7 +199,12 @@ fn finish_failed_round(
     let sealed = assembly.seal();
     session.absorb(sealed.items);
     if let Some(usage) = sealed.usage.as_ref() {
-        session.add_turn_usage(usage, elapsed_ms, sealed.response.as_ref(), ItemOrigin::None);
+        session.add_turn_usage(
+            usage,
+            elapsed_ms,
+            sealed.response.as_ref(),
+            ItemOrigin::None,
+        );
     }
     session.mark_interrupt();
     outcome
@@ -269,10 +274,7 @@ fn execute_calls(
 
 /// Append skipped tool results for calls that never ran, so every ToolCall
 /// stays matched and providers accept the next request.
-fn skip_remaining(
-    session: &mut AgentSession,
-    calls: impl Iterator<Item = PendingCall>,
-) {
+fn skip_remaining(session: &mut AgentSession, calls: impl Iterator<Item = PendingCall>) {
     for call in calls {
         session.items.push(Item::ToolResult {
             call_id: call.id,
@@ -403,10 +405,7 @@ mod tests {
     }
 
     fn registry() -> ToolRegistry {
-        let cwd = std::env::temp_dir().join(format!(
-            "turnip-test-loop-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let cwd = std::env::temp_dir().join(format!("turnip-test-loop-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&cwd).unwrap();
         ToolRegistry::new(ToolEnv {
             cwd,
@@ -432,8 +431,7 @@ mod tests {
     impl TurnHooks for Hooks {
         fn on_tool_start(&mut self, _call: &PendingCallView) -> bool {
             self.seen += 1;
-            !(self.deny_first && self.seen == 1)
-                && !(self.deny_second && self.seen == 2)
+            !(self.deny_first && self.seen == 1) && !(self.deny_second && self.seen == 2)
         }
 
         fn tick(&mut self) -> bool {
@@ -469,7 +467,11 @@ mod tests {
             &tools,
             &mut hooks,
             &AbortSignal::new(),
-            vec![call("c1", "echo one"), call("c2", "echo two"), call("c3", "echo three")],
+            vec![
+                call("c1", "echo one"),
+                call("c2", "echo two"),
+                call("c3", "echo three"),
+            ],
             false,
         );
         assert_eq!(
@@ -497,7 +499,11 @@ mod tests {
             &tools,
             &mut hooks,
             &AbortSignal::new(),
-            vec![call("c1", "echo one"), call("c2", "echo two"), call("c3", "echo three")],
+            vec![
+                call("c1", "echo one"),
+                call("c2", "echo two"),
+                call("c3", "echo three"),
+            ],
             false,
         );
         let results = results(&session);
@@ -515,8 +521,8 @@ mod tests {
     fn context_limit_override_can_lower_the_window() {
         use crate::model::ModelInfo;
         use crate::provider::{Context, Provider, StreamEvent, StreamObserver};
-        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         struct StubProvider {
             window: i64,
@@ -524,12 +530,24 @@ mod tests {
         }
 
         impl Provider for StubProvider {
-            fn id(&self) -> &str { "stub" }
-            fn display_name(&self) -> &str { "Stub" }
-            fn default_model(&self) -> Option<String> { Some("m".into()) }
-            fn model_label(&self, model: &str) -> String { model.to_string() }
-            fn default_effort(&self) -> Option<String> { None }
-            fn list_efforts(&self, _model: &str) -> Vec<String> { Vec::new() }
+            fn id(&self) -> &str {
+                "stub"
+            }
+            fn display_name(&self) -> &str {
+                "Stub"
+            }
+            fn default_model(&self) -> Option<String> {
+                Some("m".into())
+            }
+            fn model_label(&self, model: &str) -> String {
+                model.to_string()
+            }
+            fn default_effort(&self) -> Option<String> {
+                None
+            }
+            fn list_efforts(&self, _model: &str) -> Vec<String> {
+                Vec::new()
+            }
             fn model_info(&self, _model: &str) -> Option<ModelInfo> {
                 Some(ModelInfo {
                     id: "m".into(),
@@ -537,8 +555,12 @@ mod tests {
                     ..Default::default()
                 })
             }
-            fn is_local(&self) -> bool { false }
-            fn list_models(&self) -> Result<Vec<ModelInfo>, String> { Ok(Vec::new()) }
+            fn is_local(&self) -> bool {
+                false
+            }
+            fn list_models(&self) -> Result<Vec<ModelInfo>, String> {
+                Ok(Vec::new())
+            }
             fn stream(
                 &self,
                 _context: &Context,
@@ -546,7 +568,9 @@ mod tests {
                 observer: &mut dyn StreamObserver,
             ) -> crate::Result<()> {
                 self.calls.fetch_add(1, Ordering::SeqCst);
-                if !observer.on_event(StreamEvent::TextDelta { text: "summary".into() }) {
+                if !observer.on_event(StreamEvent::TextDelta {
+                    text: "summary".into(),
+                }) {
                     return Err(crate::CoreError::Aborted);
                 }
                 if !observer.on_event(StreamEvent::Done {
@@ -587,7 +611,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert!(matches!(session.items.last(), Some(Item::Assistant { .. }) | Some(Item::User { origin: ItemOrigin::CompactSeed, .. })));
+        assert!(matches!(
+            session.items.last(),
+            Some(Item::Assistant { .. })
+                | Some(Item::User {
+                    origin: ItemOrigin::CompactSeed,
+                    ..
+                })
+        ));
     }
 
     #[test]

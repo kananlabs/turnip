@@ -45,21 +45,22 @@ pub fn build_system_prompt(config: &Config, cwd: &Path) -> String {
         crate::session::format_timestamp_now(),
     ));
     if let Some((branch, subject)) = git_state(cwd) {
-        prompt.push_str(&format!("\n- Git branch: {branch} (HEAD subject: {subject})"));
+        prompt.push_str(&format!(
+            "\n- Git branch: {branch} (HEAD subject: {subject})"
+        ));
     }
 
     // Project instructions.
-    if !config.bool_or("no_agents_md", false) {
-        if let Ok(bytes) = std::fs::read(cwd.join(AGENTS_FILE)) {
-            if bytes.len() as u64 <= AGENTS_LIMIT {
-                let contents = text::sanitize_utf8(&bytes);
-                let contents = contents.trim();
-                if !contents.is_empty() {
-                    prompt.push_str(&format!(
-                        "\n\nProject instructions from {AGENTS_FILE}:\n{contents}"
-                    ));
-                }
-            }
+    if !config.bool_or("no_agents_md", false)
+        && let Ok(bytes) = std::fs::read(cwd.join(AGENTS_FILE))
+        && bytes.len() as u64 <= AGENTS_LIMIT
+    {
+        let contents = text::sanitize_utf8(&bytes);
+        let contents = contents.trim();
+        if !contents.is_empty() {
+            prompt.push_str(&format!(
+                "\n\nProject instructions from {AGENTS_FILE}:\n{contents}"
+            ));
         }
     }
 
@@ -81,10 +82,10 @@ fn expand_prompt_file(config: &Config, value: &str) -> Result<String, String> {
         return Ok(value.to_string());
     };
     let mut path = path.to_string();
-    if path.starts_with("~/") {
-        if let Some(home) = dirs::home_dir() {
-            path = home.join(&path[2..]).to_string_lossy().into_owned();
-        }
+    if path.starts_with("~/")
+        && let Some(home) = dirs::home_dir()
+    {
+        path = home.join(&path[2..]).to_string_lossy().into_owned();
     }
     let resolved = Path::new(&path);
     let resolved = if resolved.is_absolute() {

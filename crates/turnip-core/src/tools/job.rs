@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::bash::terminate_child;
-use super::{cap_output, Tool, ToolEnv, ToolIo};
+use super::{Tool, ToolEnv, ToolIo, cap_output};
 use crate::provider::{ToolDef, ToolParam};
 use crate::text;
 
@@ -32,10 +32,7 @@ pub(crate) fn jobs_dir(cwd: &Path) -> PathBuf {
     crate::session::bucket_dir(cwd)
         .map(|dir| dir.join("jobs"))
         .unwrap_or_else(|| {
-            std::env::temp_dir().join(format!(
-                "turnip-jobs-{}",
-                crate::session::bucket_for(cwd)
-            ))
+            std::env::temp_dir().join(format!("turnip-jobs-{}", crate::session::bucket_for(cwd)))
         })
 }
 
@@ -254,11 +251,13 @@ impl Drop for JobStore {
     fn drop(&mut self) {
         let inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         for job in inner.jobs.values() {
-            let running = job.state.lock().map(|state| state.is_running()).unwrap_or(false);
-            if running {
-                if let Ok(mut child) = job.child.lock() {
-                    terminate_child(&mut child);
-                }
+            let running = job
+                .state
+                .lock()
+                .map(|state| state.is_running())
+                .unwrap_or(false);
+            if running && let Ok(mut child) = job.child.lock() {
+                terminate_child(&mut child);
             }
             let _ = fs::remove_file(&job.output_path);
         }
@@ -328,9 +327,8 @@ fn spawn_monitor(job: Arc<Job>) {
                 }
                 let mut state = job.state.lock().unwrap();
                 if *state == JobState::Running {
-                    *state = JobState::Exited(
-                        status.and_then(|status| status.code()).unwrap_or(-1),
-                    );
+                    *state =
+                        JobState::Exited(status.and_then(|status| status.code()).unwrap_or(-1));
                 }
                 break;
             }
@@ -451,9 +449,7 @@ impl Tool for JobTool {
                 }
                 let mut output = format_output(&self.env, &job);
                 if timed_out {
-                    output.push_str(&format!(
-                        "\n[job {id} still running after {seconds}s]"
-                    ));
+                    output.push_str(&format!("\n[job {id} still running after {seconds}s]"));
                 }
                 output
             }
@@ -513,14 +509,11 @@ fn format_output(env: &ToolEnv, job: &Job) -> String {
 mod tests {
     use super::*;
     use crate::config::Config;
-    use crate::tools::{ToolRegistry, ToolEnv};
+    use crate::tools::{ToolEnv, ToolRegistry};
     use serde_json::json;
 
     fn registry() -> ToolRegistry {
-        let cwd = std::env::temp_dir().join(format!(
-            "turnip-test-jobs-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let cwd = std::env::temp_dir().join(format!("turnip-test-jobs-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&cwd).unwrap();
         ToolRegistry::new(ToolEnv {
             cwd,
@@ -577,11 +570,7 @@ mod tests {
     fn lists_jobs_and_reports_unknown_ids() {
         let registry = registry();
         let mut io = ToolIo::quiet();
-        let status = registry.dispatch(
-            "job",
-            &json!({"action": "status"}).to_string(),
-            &mut io,
-        );
+        let status = registry.dispatch("job", &json!({"action": "status"}).to_string(), &mut io);
         assert_eq!(status, "no background jobs");
         let missing = registry.dispatch(
             "job",

@@ -56,10 +56,10 @@ impl OAuthCredential {
 /// Path of the credential file. `TURNIP_AUTH_FILE` overrides the default
 /// state-directory location.
 pub fn credential_path() -> PathBuf {
-    if let Some(path) = std::env::var_os("TURNIP_AUTH_FILE") {
-        if !path.is_empty() {
-            return PathBuf::from(path);
-        }
+    if let Some(path) = std::env::var_os("TURNIP_AUTH_FILE")
+        && !path.is_empty()
+    {
+        return PathBuf::from(path);
     }
     crate::config::state_dir()
         .map(|dir| dir.join("auth.json"))
@@ -76,11 +76,15 @@ pub fn read_credential(path: &Path, provider_id: &str) -> Option<OAuthCredential
 }
 
 /// Insert or replace one provider's credential, preserving other entries.
-pub fn write_credential(path: &Path, provider_id: &str, credential: &OAuthCredential) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            crate::private::ensure_private_dir(parent)?;
-        }
+pub fn write_credential(
+    path: &Path,
+    provider_id: &str,
+    credential: &OAuthCredential,
+) -> Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        crate::private::ensure_private_dir(parent)?;
     }
     let mut map = fs::read_to_string(path)
         .ok()
@@ -90,10 +94,7 @@ pub fn write_credential(path: &Path, provider_id: &str, credential: &OAuthCreden
             _ => None,
         })
         .unwrap_or_default();
-    map.insert(
-        provider_id.to_string(),
-        serde_json::to_value(credential)?,
-    );
+    map.insert(provider_id.to_string(), serde_json::to_value(credential)?);
     write_private_json(path, &Value::Object(map))
 }
 
@@ -106,7 +107,7 @@ pub fn remove_credential(path: &Path, provider_id: &str) -> Result<bool> {
         Err(error) => {
             return Err(CoreError::message(format!(
                 "cannot read credentials: {error}"
-            )))
+            )));
         }
     };
     let mut map = serde_json::from_str::<Value>(&text)
@@ -189,10 +190,7 @@ mod tests {
 
     #[test]
     fn stores_credentials_privately_and_preserves_other_entries() {
-        let dir = std::env::temp_dir().join(format!(
-            "turnip-auth-test-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir = std::env::temp_dir().join(format!("turnip-auth-test-{}", uuid::Uuid::new_v4()));
         let path = dir.join("auth.json");
         fs::create_dir_all(&dir).unwrap();
         fs::write(&path, r#"{"other":{"type":"api_key","key":"secret"}}"#).unwrap();
@@ -218,10 +216,7 @@ mod tests {
 
     #[test]
     fn reads_omp_style_entries_with_extra_fields() {
-        let dir = std::env::temp_dir().join(format!(
-            "turnip-auth-test-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir = std::env::temp_dir().join(format!("turnip-auth-test-{}", uuid::Uuid::new_v4()));
         let path = dir.join("auth.json");
         fs::create_dir_all(&dir).unwrap();
         fs::write(
@@ -239,10 +234,7 @@ mod tests {
 
     #[test]
     fn removes_one_credential_and_cleans_up_empty_file() {
-        let dir = std::env::temp_dir().join(format!(
-            "turnip-auth-test-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir = std::env::temp_dir().join(format!("turnip-auth-test-{}", uuid::Uuid::new_v4()));
         let path = dir.join("auth.json");
         fs::create_dir_all(&dir).unwrap();
         fs::write(&path, r#"{"other":{"type":"api_key","key":"secret"}}"#).unwrap();
@@ -262,10 +254,7 @@ mod tests {
 
     #[test]
     fn missing_or_malformed_credentials_are_none() {
-        let dir = std::env::temp_dir().join(format!(
-            "turnip-auth-test-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir = std::env::temp_dir().join(format!("turnip-auth-test-{}", uuid::Uuid::new_v4()));
         let path = dir.join("auth.json");
         assert!(read_credential(&path, "github-copilot").is_none());
         fs::create_dir_all(&dir).unwrap();

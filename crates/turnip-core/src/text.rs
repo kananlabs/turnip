@@ -125,7 +125,13 @@ pub fn wrap_line(text: &str, width: usize) -> Vec<String> {
     let mut rest = if width == 1 && text.chars().any(|ch| char_width(ch).unwrap_or(0) > 1) {
         narrow = text
             .chars()
-            .map(|ch| if char_width(ch).unwrap_or(0) > 1 { '�' } else { ch })
+            .map(|ch| {
+                if char_width(ch).unwrap_or(0) > 1 {
+                    '�'
+                } else {
+                    ch
+                }
+            })
             .collect::<String>();
         narrow.as_str()
     } else {

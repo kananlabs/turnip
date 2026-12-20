@@ -9,14 +9,14 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
 use std::sync::Arc;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::job::{jobs_dir, JobStore};
-use super::{cap_output, config_patterns, glob_match, Tool, ToolEnv, ToolIo};
+use super::job::{JobStore, jobs_dir};
+use super::{Tool, ToolEnv, ToolIo, cap_output, config_patterns, glob_match};
 use crate::provider::{ToolDef, ToolParam};
 
 const BASH_DESCRIPTION: &str = "Run a bash command and return its combined output.\n\n\
@@ -125,7 +125,11 @@ impl BashTool {
     }
 
     fn requested_timeout_ms(&self, requested: Option<&Value>) -> Option<u64> {
-        let maximum = self.env.config.duration_ms_or("bash.timeout_max", 1_800_000).max(0) as u64;
+        let maximum = self
+            .env
+            .config
+            .duration_ms_or("bash.timeout_max", 1_800_000)
+            .max(0) as u64;
         requested
             .and_then(Value::as_i64)
             .map(|seconds| ((seconds.max(1) as u64) * 1000).min(maximum))
@@ -133,7 +137,10 @@ impl BashTool {
 
     fn timeout_ms(&self, requested: Option<&Value>) -> u64 {
         let default = self.env.config.duration_ms_or("bash.timeout", 120_000);
-        let maximum = self.env.config.duration_ms_or("bash.timeout_max", 1_800_000);
+        let maximum = self
+            .env
+            .config
+            .duration_ms_or("bash.timeout_max", 1_800_000);
         let requested = requested
             .and_then(Value::as_i64)
             .map(|s| (s.max(1) * 1000) as u64)
@@ -245,17 +252,17 @@ impl<'a> ForegroundOutput<'a> {
             .spill_dir
             .join(format!("bash-{}.log", uuid::Uuid::new_v4()));
         let mut spilled = false;
-        if crate::private::ensure_private_dir(&self.spill_dir).is_ok() {
-            if let Ok(mut file) = crate::private::create_private_read_write(&path) {
-                if file.write_all(&self.bytes).is_ok() && file.write_all(chunk).is_ok() {
-                    self.bytes.clear();
-                    if let Some(owner) = self.owner {
-                        owner.track_foreground_spill(&path);
-                    }
-                    self.spill = Some((path, file));
-                    spilled = true;
-                }
+        if crate::private::ensure_private_dir(&self.spill_dir).is_ok()
+            && let Ok(mut file) = crate::private::create_private_read_write(&path)
+            && file.write_all(&self.bytes).is_ok()
+            && file.write_all(chunk).is_ok()
+        {
+            self.bytes.clear();
+            if let Some(owner) = self.owner {
+                owner.track_foreground_spill(&path);
             }
+            self.spill = Some((path, file));
+            spilled = true;
         }
         if !spilled {
             // Keep memory bounded even if the spill file cannot be created.
@@ -441,7 +448,10 @@ fn shell_command(env: &ToolEnv, command: &str) -> (String, Vec<String>) {
         if which_bash().is_some() {
             ("bash".into(), vec!["-c".into(), command.into()])
         } else {
-            ("powershell.exe".into(), vec!["-Command".into(), command.into()])
+            (
+                "powershell.exe".into(),
+                vec!["-Command".into(), command.into()],
+            )
         }
     }
     #[cfg(not(windows))]
@@ -527,14 +537,8 @@ mod tests {
         assert!(allowed_env_key("LC_ALL", &[]));
         assert!(!allowed_env_key("OPENAI_API_KEY", &[]));
         assert!(!allowed_env_key("TURNIP_OPENAI_API_KEY", &[]));
-        assert!(allowed_env_key(
-            "MY_TOOL_VAR",
-            &["MY_*".to_string()]
-        ));
-        assert!(!allowed_env_key(
-            "OTHER_VAR",
-            &["MY_*".to_string()]
-        ));
+        assert!(allowed_env_key("MY_TOOL_VAR", &["MY_*".to_string()]));
+        assert!(!allowed_env_key("OTHER_VAR", &["MY_*".to_string()]));
     }
 
     #[test]
@@ -547,10 +551,8 @@ mod tests {
 
     #[test]
     fn spilled_output_respects_cap_including_saved_path_note() {
-        let dir = std::env::temp_dir().join(format!(
-            "turnip-test-spill-cap-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("turnip-test-spill-cap-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut env = env();
         env.config.set_run("tool_output_cap", Some("200"));
@@ -574,10 +576,8 @@ mod tests {
 
     #[test]
     fn spilled_output_note_alone_respects_tiny_cap() {
-        let dir = std::env::temp_dir().join(format!(
-            "turnip-test-spill-tiny-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("turnip-test-spill-tiny-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut env = env();
         env.config.set_run("tool_output_cap", Some("16"));
@@ -595,10 +595,8 @@ mod tests {
 
     #[test]
     fn foreground_spill_is_removed_with_its_owner() {
-        let dir = std::env::temp_dir().join(format!(
-            "turnip-test-spill-owner-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("turnip-test-spill-owner-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let store = JobStore::new(dir.clone());
         let spill_path = {

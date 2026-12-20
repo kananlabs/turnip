@@ -44,10 +44,10 @@ pub mod text;
 pub mod tools;
 pub mod transport;
 
-pub use error::{CoreError, Result};
-pub use item::Item;
 pub use agent::AgentSession;
 pub use config::Config;
+pub use error::{CoreError, Result};
+pub use item::Item;
 
 /// The crate version, for banners and session headers.
 pub fn version() -> &'static str {

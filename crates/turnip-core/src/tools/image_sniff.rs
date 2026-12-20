@@ -25,7 +25,7 @@ pub fn sniff(data: &[u8]) -> Option<SniffedImage> {
             });
         }
     }
-    if data.starts_with(&[b'G', b'I', b'F']) {
+    if data.starts_with(b"GIF") {
         // Little-endian dimensions at offset 6.
         if data.len() >= 10 {
             return Some(SniffedImage {
@@ -91,10 +91,8 @@ fn sniff_jpeg(data: &[u8]) -> Option<SniffedImage> {
             continue;
         }
         let length = u16::from_be_bytes([data[offset + 2], data[offset + 3]]) as usize;
-        let is_frame = (0xC0..=0xCF).contains(&marker)
-            && marker != 0xC4
-            && marker != 0xC8
-            && marker != 0xCC;
+        let is_frame =
+            (0xC0..=0xCF).contains(&marker) && marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
         if is_frame {
             return Some(SniffedImage {
                 mime: "image/jpeg",
@@ -130,7 +128,10 @@ mod tests {
         png.extend_from_slice(&12u32.to_be_bytes()); // width
         png.extend_from_slice(&34u32.to_be_bytes()); // height
         let image = sniff(&png).expect("png");
-        assert_eq!((image.mime, image.width, image.height), ("image/png", 12, 34));
+        assert_eq!(
+            (image.mime, image.width, image.height),
+            ("image/png", 12, 34)
+        );
     }
 
     #[test]
@@ -139,7 +140,10 @@ mod tests {
         gif.extend_from_slice(&100u16.to_le_bytes());
         gif.extend_from_slice(&50u16.to_le_bytes());
         let image = sniff(&gif).expect("gif");
-        assert_eq!((image.mime, image.width, image.height), ("image/gif", 100, 50));
+        assert_eq!(
+            (image.mime, image.width, image.height),
+            ("image/gif", 100, 50)
+        );
     }
 
     #[test]

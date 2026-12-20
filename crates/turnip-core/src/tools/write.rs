@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-use super::{display_path, resolve_path, Tool, ToolEnv, ToolIo};
+use super::{Tool, ToolEnv, ToolIo, display_path, resolve_path};
 use crate::provider::{ToolDef, ToolParam};
 use crate::text;
 
@@ -51,10 +51,11 @@ impl Tool for WriteTool {
             return format!("error: {denied}");
         }
         let previous = std::fs::read_to_string(&resolved).ok();
-        if let Some(parent) = resolved.parent() {
-            if !parent.as_os_str().is_empty() && std::fs::create_dir_all(parent).is_err() {
-                return format!("error: cannot create directories for {display}");
-            }
+        if let Some(parent) = resolved.parent()
+            && !parent.as_os_str().is_empty()
+            && std::fs::create_dir_all(parent).is_err()
+        {
+            return format!("error: cannot create directories for {display}");
         }
         if let Err(error) = std::fs::write(&resolved, content) {
             return format!("error: cannot write {display}: {error}");
@@ -93,7 +94,10 @@ mod tests {
             &serde_json::json!({"path": "sub/f.txt", "content": "hello\n"}),
             &mut io,
         );
-        assert_eq!(std::fs::read_to_string(dir.join("sub/f.txt")).unwrap(), "hello\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("sub/f.txt")).unwrap(),
+            "hello\n"
+        );
         assert_eq!(output, "Wrote sub/f.txt (2 lines), creating a new file");
     }
 }

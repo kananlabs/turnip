@@ -11,7 +11,7 @@ use turnip_core::provider::{AbortSignal, StreamEvent};
 use turnip_core::session::{self, SessionLog, SessionMeta};
 use turnip_core::tools::{ToolEnv, ToolRegistry};
 
-use crate::bootstrap::{recording_enabled, App};
+use crate::bootstrap::{App, recording_enabled};
 
 /// Hooks that print streamed text on stdout and tool noise on stderr;
 /// JSON mode keeps stdout to records only.

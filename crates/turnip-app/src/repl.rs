@@ -5,16 +5,16 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use turnip_core::agent::{self, compact, TurnHooks, TurnOutcome};
+use turnip_core::agent::{self, TurnHooks, TurnOutcome, compact};
 use turnip_core::config::TriState;
-use turnip_core::item::{usage_totals, Item, StreamUsage};
+use turnip_core::item::{Item, StreamUsage, usage_totals};
 use turnip_core::provider::{AbortSignal, Provider, ProviderDescriptor, StreamEvent};
 use turnip_core::session::{self, SessionLog};
 use turnip_core::tools::{ToolEnv, ToolRegistry};
-use turnip_core::{Config, AgentSession};
+use turnip_core::{AgentSession, Config};
 
-use crate::bootstrap::{recording_enabled, App};
-use crate::term::{markdown, picker, LineEditor, LineStyle, StyledLine, Terminal, PROMPT};
+use crate::bootstrap::{App, recording_enabled};
+use crate::term::{LineEditor, LineStyle, PROMPT, StyledLine, Terminal, markdown, picker};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 /// Minimum interval between stream-driven repaints.
@@ -184,15 +184,13 @@ impl Repl {
     /// Build the REPL, resolving provider and model through pickers when
     /// configuration leaves them unset.
     pub fn start(mut app: App) -> Result<Repl, String> {
-        let mut terminal =
-            Terminal::new().map_err(|e| format!("cannot enter raw mode: {e}"))?;
+        let mut terminal = Terminal::new().map_err(|e| format!("cannot enter raw mode: {e}"))?;
 
         // Resolve the provider interactively when nothing was selected.
         let provider = match app.provider.take() {
             Some(provider) => provider,
             None => {
-                let transport =
-                    turnip_core::provider::registry::transport_from_config(&app.config);
+                let transport = turnip_core::provider::registry::transport_from_config(&app.config);
                 let mut available = Vec::new();
                 for descriptor in turnip_core::provider::registry::descriptors(&app.config) {
                     let status = turnip_core::provider::registry::availability(
@@ -203,20 +201,15 @@ impl Repl {
                     available.push(picker::PickerItem {
                         id: descriptor.id.clone(),
                         label: descriptor.display_name.clone(),
-                        detail: status.err().map(|reason| reason),
+                        detail: status.err(),
                     });
                 }
                 if available.is_empty() {
                     return Err("no providers configured".into());
                 }
-                let Some(id) = picker::pick(
-                    &mut terminal,
-                    "Choose a provider",
-                    available,
-                    "",
-                )
-                .ok()
-                .flatten()
+                let Some(id) = picker::pick(&mut terminal, "Choose a provider", available, "")
+                    .ok()
+                    .flatten()
                 else {
                     return Err("no provider selected".into());
                 };
@@ -262,9 +255,7 @@ impl Repl {
         // recording is on and nothing was resumed or forked. The file is
         // materialized lazily on the first recorded item, so an idle REPL
         // leaves no file behind.
-        if repl.session_log.is_none()
-            && recording_enabled(&repl.config, repl.provider.is_local())
-        {
+        if repl.session_log.is_none() && recording_enabled(&repl.config, repl.provider.is_local()) {
             repl.session_log = SessionLog::open(
                 &repl.session.provider_id,
                 repl.session.model.as_deref(),
@@ -289,7 +280,11 @@ impl Repl {
         while !self.quit {
             match self.terminal.wait_event(crate::term::POLL_INTERVAL) {
                 Ok(Some(crate::term::TermEvent::Key(key))) => {
-                    if self.editor.handle_key(&key, &mut self.terminal).unwrap_or(false) {
+                    if self
+                        .editor
+                        .handle_key(&key, &mut self.terminal)
+                        .unwrap_or(false)
+                    {
                         if self.editor.quit_requested {
                             return 0;
                         }
@@ -409,14 +404,22 @@ impl Repl {
         match outcome {
             TurnOutcome::Done | TurnOutcome::MaxTurns => {
                 if matches!(outcome, TurnOutcome::MaxTurns) {
-                    self.push_note("── tool round-trip limit reached; submit an empty line to continue ──");
+                    self.push_note(
+                        "── tool round-trip limit reached; submit an empty line to continue ──",
+                    );
                 }
             }
             TurnOutcome::Interrupted => {
                 self.push_note("(interrupted)");
             }
             TurnOutcome::Error(message) => {
-                self.push_line(StyledLine::styled(message, LineStyle { error: true, ..Default::default() }));
+                self.push_line(StyledLine::styled(
+                    message,
+                    LineStyle {
+                        error: true,
+                        ..Default::default()
+                    },
+                ));
             }
         }
 
@@ -433,7 +436,13 @@ impl Repl {
     }
 
     fn push_note(&mut self, text: &str) {
-        self.push_line(StyledLine::styled(text, LineStyle { dim: true, ..Default::default() }));
+        self.push_line(StyledLine::styled(
+            text,
+            LineStyle {
+                dim: true,
+                ..Default::default()
+            },
+        ));
     }
 
     /// Render the idle input region: prompt line(s) plus footer.
@@ -461,9 +470,7 @@ impl Repl {
             .as_deref()
             .map(|e| format!(" · {e}"))
             .unwrap_or_default();
-        let totals = usage_totals(
-            self.session.items.iter().chain(self.session.retired.iter()),
-        );
+        let totals = usage_totals(self.session.items.iter().chain(self.session.retired.iter()));
         let tokens = format_tokens(&totals);
         let left = format!("{} · {model}{effort}", self.session.provider_label);
         let right = if tokens.is_empty() {
@@ -499,10 +506,7 @@ impl Repl {
         if models.is_empty() {
             return Err("no models available".into());
         }
-        let sort = !matches!(
-            self.config.tristate_or("sort_models"),
-            Some(TriState::Off)
-        );
+        let sort = !matches!(self.config.tristate_or("sort_models"), Some(TriState::Off));
         let mut models = models;
         if sort {
             models.sort_by(|a, b| turnip_core::model::compare_model_ids(&a.id, &b.id));
@@ -541,9 +545,11 @@ impl Repl {
             self.config.set_run("effort", None);
         }
         self.provider = built;
-        self.session.reconfigure(self.provider.as_ref(), &self.config);
+        self.session
+            .reconfigure(self.provider.as_ref(), &self.config);
         self.config.set_run("model", self.session.model.as_deref());
-        self.config.set_run("effort", self.session.effort.as_deref());
+        self.config
+            .set_run("effort", self.session.effort.as_deref());
         true
     }
 
@@ -551,28 +557,19 @@ impl Repl {
     fn apply_config_change(&mut self, key: &str) {
         match key {
             "markdown" => self.markdown = self.config.bool_or("markdown", true),
-            "show_reasoning" => {
-                self.show_reasoning = self.config.bool_or("show_reasoning", true)
-            }
+            "show_reasoning" => self.show_reasoning = self.config.bool_or("show_reasoning", true),
             "system_prompt" | "system_prompt_append" | "no_agents_md" => {
-                self.session
-                    .rebuild_system_prompt(&self.config, &self.cwd);
+                self.session.rebuild_system_prompt(&self.config, &self.cwd);
             }
-            "tool_output_cap"
-            | "bash.timeout"
-            | "bash.timeout_max"
-            | "bash.shell"
-            | "bash.env_allow"
-            | "path.allow"
-            | "path.deny" => {
+            "tool_output_cap" | "bash.timeout" | "bash.timeout_max" | "bash.shell"
+            | "bash.env_allow" | "path.allow" | "path.deny" => {
                 self.tools = ToolRegistry::new(ToolEnv {
                     cwd: self.cwd.clone(),
                     config: self.config.clone(),
                 });
             }
             "no_session" => {
-                let enabled =
-                    recording_enabled(&self.config, self.provider.is_local());
+                let enabled = recording_enabled(&self.config, self.provider.is_local());
                 if enabled && self.session_log.is_none() {
                     if let Some(mut log) = SessionLog::open(
                         &self.session.provider_id,
@@ -592,10 +589,7 @@ impl Repl {
                     self.session_log = None;
                 }
             }
-            "transcript"
-            | "http.max_retries"
-            | "http.retry_base"
-            | "http.idle_timeout" => {
+            "transcript" | "http.max_retries" | "http.retry_base" | "http.idle_timeout" => {
                 self.refresh_provider();
             }
             other if other.starts_with("providers.") => {
@@ -612,15 +606,14 @@ impl Repl {
     /// change, preserving the conversation and selection.
     fn refresh_provider(&mut self) {
         let id = self.session.provider_id.clone();
-        if let Some(descriptor) =
-            turnip_core::provider::registry::find(&self.config, &id)
-        {
+        if let Some(descriptor) = turnip_core::provider::registry::find(&self.config, &id) {
             let _ = self.switch_provider(&descriptor);
         }
     }
 
     fn set_model(&mut self, model: Option<String>) {
-        self.session.set_model(self.provider.as_ref(), model.clone());
+        self.session
+            .set_model(self.provider.as_ref(), model.clone());
         if let Some(model) = &model {
             self.config.set_run("model", Some(model));
         }
@@ -667,7 +660,10 @@ impl Repl {
             "session" => self.cmd_session(),
             other => self.push_line(StyledLine::styled(
                 format!("unknown command /{other} — try /help"),
-                LineStyle { error: true, ..Default::default() },
+                LineStyle {
+                    error: true,
+                    ..Default::default()
+                },
             )),
         }
         !self.quit
@@ -681,16 +677,25 @@ impl Repl {
             ("/effort [level]", "pick the reasoning effort (or off)"),
             ("/new", "start a fresh conversation"),
             ("/resume", "pick a recorded session for this directory"),
-            ("/fork [turn]", "branch into a new session, optionally after turn N"),
+            (
+                "/fork [turn]",
+                "branch into a new session, optionally after turn N",
+            ),
             ("/undo [n]", "revert the last n user turns (default 1)"),
-            ("/compact [note]", "summarize the conversation to free context"),
+            (
+                "/compact [note]",
+                "summarize the conversation to free context",
+            ),
             ("/usage", "session token and cost totals"),
             ("/session", "show the session file and its resume command"),
             ("/config [key [value]]", "show or set a configuration value"),
             ("/clear", "clear the screen"),
             ("/quit", "exit"),
             ("", "submit an empty line to continue an interrupted turn"),
-            ("Ctrl+C", "interrupt the running turn; clear a draft; quit on an empty prompt"),
+            (
+                "Ctrl+C",
+                "interrupt the running turn; clear a draft; quit on an empty prompt",
+            ),
         ];
         self.push_note("commands:");
         for (name, description) in help {
@@ -727,7 +732,10 @@ impl Repl {
             }
             Err(error) => self.push_line(StyledLine::styled(
                 error,
-                LineStyle { error: true, ..Default::default() },
+                LineStyle {
+                    error: true,
+                    ..Default::default()
+                },
             )),
         }
     }
@@ -746,13 +754,16 @@ impl Repl {
                 items.push(picker::PickerItem {
                     id: candidate.id.clone(),
                     label: candidate.display_name.clone(),
-                    detail: status.err().map(|reason| reason),
+                    detail: status.err(),
                 });
             }
             if items.is_empty() {
                 self.push_line(StyledLine::styled(
                     "no providers configured",
-                    LineStyle { error: true, ..Default::default() },
+                    LineStyle {
+                        error: true,
+                        ..Default::default()
+                    },
                 ));
                 return;
             }
@@ -773,7 +784,10 @@ impl Repl {
                 None => {
                     self.push_line(StyledLine::styled(
                         format!("unknown provider '{rest}' — try /provider"),
-                        LineStyle { error: true, ..Default::default() },
+                        LineStyle {
+                            error: true,
+                            ..Default::default()
+                        },
                     ));
                     return;
                 }
@@ -785,17 +799,19 @@ impl Repl {
         if !self.switch_provider(&descriptor) {
             self.push_line(StyledLine::styled(
                 format!("cannot construct provider '{}'", descriptor.id),
-                LineStyle { error: true, ..Default::default() },
+                LineStyle {
+                    error: true,
+                    ..Default::default()
+                },
             ));
             return;
         }
         if self.session.model.is_none() {
-            if self.provider.is_local() {
-                if let Ok(models) = self.provider.list_models() {
-                    if let Some(first) = models.first() {
-                        self.set_model(Some(first.id.clone()));
-                    }
-                }
+            if self.provider.is_local()
+                && let Ok(models) = self.provider.list_models()
+                && let Some(first) = models.first()
+            {
+                self.set_model(Some(first.id.clone()));
             }
             if self.session.model.is_none() {
                 let _ = self.pick_model();
@@ -858,14 +874,16 @@ impl Repl {
         } else if levels.is_empty() {
             self.push_note("this provider takes no reasoning effort");
         } else {
-            let set = turnip_core::effort::EffortSet::from_iter(
-                levels.iter().map(String::as_str),
-            );
+            let set =
+                turnip_core::effort::EffortSet::from_values(levels.iter().map(String::as_str));
             match set.clamp(rest) {
                 Some(level) => self.set_effort(Some(level.to_string())),
                 None => self.push_line(StyledLine::styled(
                     format!("unknown effort '{rest}' — accepted: {}", levels.join(", ")),
-                    LineStyle { error: true, ..Default::default() },
+                    LineStyle {
+                        error: true,
+                        ..Default::default()
+                    },
                 )),
             }
         }
@@ -954,7 +972,10 @@ impl Repl {
             Ok(false) => self.push_note("nothing to compact"),
             Err(error) => self.push_line(StyledLine::styled(
                 format!("compaction failed: {error}"),
-                LineStyle { error: true, ..Default::default() },
+                LineStyle {
+                    error: true,
+                    ..Default::default()
+                },
             )),
         }
     }
@@ -1044,7 +1065,10 @@ impl Repl {
             Err(error) => {
                 self.push_line(StyledLine::styled(
                     error.to_string(),
-                    LineStyle { error: true, ..Default::default() },
+                    LineStyle {
+                        error: true,
+                        ..Default::default()
+                    },
                 ));
                 return;
             }
@@ -1054,30 +1078,34 @@ impl Repl {
         self.session.worked_ms = loaded.worked_ms;
         self.session.last_user_turn_ms = loaded.last_user_turn_ms;
         let meta = loaded.meta.clone();
-        if let Some(provider_id) = meta.provider.as_deref() {
-            if provider_id != self.session.provider_id {
-                match turnip_core::provider::registry::find(&self.config, provider_id) {
-                    Some(descriptor) => {
-                        if !self.switch_provider(&descriptor) {
-                            self.push_line(StyledLine::styled(
-                                format!("cannot construct provider '{provider_id}'"),
-                                LineStyle { error: true, ..Default::default() },
-                            ));
-                            return;
-                        }
+        if let Some(provider_id) = meta.provider.as_deref()
+            && provider_id != self.session.provider_id
+        {
+            match turnip_core::provider::registry::find(&self.config, provider_id) {
+                Some(descriptor) => {
+                    if !self.switch_provider(&descriptor) {
+                        self.push_line(StyledLine::styled(
+                            format!("cannot construct provider '{provider_id}'"),
+                            LineStyle {
+                                error: true,
+                                ..Default::default()
+                            },
+                        ));
+                        return;
                     }
-                    None => self.push_note(&format!(
-                        "session provider '{provider_id}' is not configured; keeping {}",
-                        self.session.provider_id
-                    )),
                 }
+                None => self.push_note(&format!(
+                    "session provider '{provider_id}' is not configured; keeping {}",
+                    self.session.provider_id
+                )),
             }
         }
         if let Some(model) = meta.model.clone() {
             self.set_model(Some(model));
         }
         self.session.effort = meta.effort.clone();
-        self.config.set_run("effort", self.session.effort.as_deref());
+        self.config
+            .set_run("effort", self.session.effort.as_deref());
         self.session.session_id = meta.id.clone();
         self.session_log = if recording_enabled(&self.config, self.provider.is_local()) {
             SessionLog::resume(
@@ -1228,15 +1256,16 @@ impl Repl {
             }
             Err(error) => self.push_line(StyledLine::styled(
                 error.to_string(),
-                LineStyle { error: true, ..Default::default() },
+                LineStyle {
+                    error: true,
+                    ..Default::default()
+                },
             )),
         }
     }
 
     fn cmd_usage(&mut self) {
-        let totals = usage_totals(
-            self.session.items.iter().chain(self.session.retired.iter()),
-        );
+        let totals = usage_totals(self.session.items.iter().chain(self.session.retired.iter()));
         let turns = self.session.user_turn_count();
         let worked = turnip_core::text::format_elapsed(self.session.worked_ms);
         let mut lines = vec![
@@ -1255,7 +1284,10 @@ impl Repl {
         for line in lines {
             self.push_line(StyledLine::styled(
                 format!("  {line}"),
-                LineStyle { dim: true, ..Default::default() },
+                LineStyle {
+                    dim: true,
+                    ..Default::default()
+                },
             ));
         }
     }
@@ -1289,16 +1321,19 @@ impl Repl {
                         .unwrap_or_else(|| "unset".into());
                     self.push_line(StyledLine::styled(
                         format!("  {:<24} {}", setting.key, resolved),
-                        LineStyle { dim: true, ..Default::default() },
+                        LineStyle {
+                            dim: true,
+                            ..Default::default()
+                        },
                     ));
                 }
             }
-            (Some(key), None) => {
-                match self.config.resolve(key) {
-                    Some((value, source)) => self.push_note(&format!("{key} = {value} ({})", source.as_str())),
-                    None => self.push_note(&format!("{key} is unset")),
+            (Some(key), None) => match self.config.resolve(key) {
+                Some((value, source)) => {
+                    self.push_note(&format!("{key} = {value} ({})", source.as_str()))
                 }
-            }
+                None => self.push_note(&format!("{key} is unset")),
+            },
             (Some(key), Some(value)) => {
                 if key == "provider" || key == "model" || key == "effort" {
                     self.push_note(
@@ -1311,7 +1346,10 @@ impl Repl {
                     Err(error) => {
                         self.push_line(StyledLine::styled(
                             error.to_string(),
-                            LineStyle { error: true, ..Default::default() },
+                            LineStyle {
+                                error: true,
+                                ..Default::default()
+                            },
                         ));
                         return;
                     }
@@ -1324,7 +1362,10 @@ impl Repl {
                     }
                     Err(error) => self.push_line(StyledLine::styled(
                         error.to_string(),
-                        LineStyle { error: true, ..Default::default() },
+                        LineStyle {
+                            error: true,
+                            ..Default::default()
+                        },
                     )),
                 }
             }
@@ -1530,7 +1571,10 @@ impl<'a> TurnRenderer<'a> {
         if let Some(prompt) = &self.queued_prompt {
             lines.push(StyledLine::styled(
                 format!("queued: {prompt}"),
-                LineStyle { dim: true, ..Default::default() },
+                LineStyle {
+                    dim: true,
+                    ..Default::default()
+                },
             ));
         }
         lines
@@ -1584,7 +1628,13 @@ impl<'a> TurnRenderer<'a> {
                 text.push_str(&format!(" · {tokens}"));
             }
         }
-        StyledLine::styled(text, LineStyle { dim: true, ..Default::default() })
+        StyledLine::styled(
+            text,
+            LineStyle {
+                dim: true,
+                ..Default::default()
+            },
+        )
     }
 
     /// Called by the turn loop after every stream; keep the interrupt flag
@@ -1780,7 +1830,10 @@ impl<'a> TurnHooks for TurnRenderer<'a> {
         };
         self.push_scrollback(vec![StyledLine::styled(
             note,
-            LineStyle { dim: true, ..Default::default() },
+            LineStyle {
+                dim: true,
+                ..Default::default()
+            },
         )]);
         self.state.dirty = true;
         self.paint_now();
@@ -1865,12 +1918,7 @@ fn expand_mentions(prompt: &str, cwd: &Path) -> String {
             Some(cwd.join(&mention))
         };
         if !mention.is_empty() && resolved.as_ref().is_some_and(|p| p.exists()) {
-            expanded.push_str(
-                &resolved
-                    .expect("checked")
-                    .to_string_lossy()
-                    .into_owned(),
-            );
+            expanded.push_str(&resolved.expect("checked").to_string_lossy());
         } else {
             expanded.push('@');
             expanded.push_str(&mention);
@@ -1944,10 +1992,7 @@ mod tests {
         );
         assert_eq!(
             parse_config_args("system_prompt You are a helpful assistant"),
-            (
-                Some("system_prompt"),
-                Some("You are a helpful assistant")
-            )
+            (Some("system_prompt"), Some("You are a helpful assistant"))
         );
         assert_eq!(
             parse_config_args("path.deny src/**, secret"),
@@ -1973,7 +2018,11 @@ mod tests {
         assert_eq!(lines[0].text, "✻ Thinking");
         assert!(lines[0].style.dim && lines[0].style.italic && lines[0].style.bold);
         assert!(lines[1..].iter().all(|line| line.text.starts_with("│ ")));
-        assert!(lines[1..].iter().all(|line| line.style.dim && line.style.italic));
+        assert!(
+            lines[1..]
+                .iter()
+                .all(|line| line.style.dim && line.style.italic)
+        );
         assert!(!lines.iter().any(|line| line.text.contains("one")));
         assert!(lines.iter().any(|line| line.text.contains("five")));
         assert!(reasoning_preview_lines(" \n ", 30).is_empty());

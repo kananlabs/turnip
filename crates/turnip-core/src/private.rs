@@ -32,16 +32,16 @@ pub(crate) fn ensure_private_dir(path: &Path) -> io::Result<()> {
             .mode(0o700)
             .create(path)?;
         set_dir_mode(path);
-        if let Some(root) = crate::config::state_dir() {
-            if path.starts_with(&root) {
-                let mut current = Some(path);
-                while let Some(dir) = current {
-                    set_dir_mode(dir);
-                    if dir == root {
-                        break;
-                    }
-                    current = dir.parent();
+        if let Some(root) = crate::config::state_dir()
+            && path.starts_with(&root)
+        {
+            let mut current = Some(path);
+            while let Some(dir) = current {
+                set_dir_mode(dir);
+                if dir == root {
+                    break;
                 }
+                current = dir.parent();
             }
         }
         Ok(())
@@ -56,11 +56,13 @@ pub(crate) fn ensure_private_dir(path: &Path) -> io::Result<()> {
 /// private permissions, but an existing directory outside turnip state is
 /// left untouched.
 pub(crate) fn ensure_private_parent(path: &Path) -> io::Result<()> {
-    let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) else {
+    let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    else {
         return Ok(());
     };
-    let under_state = crate::config::state_dir()
-        .is_some_and(|root| parent.starts_with(root));
+    let under_state = crate::config::state_dir().is_some_and(|root| parent.starts_with(root));
     if under_state {
         return ensure_private_dir(parent);
     }

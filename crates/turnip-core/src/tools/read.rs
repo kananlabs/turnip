@@ -4,8 +4,8 @@
 use serde_json::Value;
 
 use super::image_sniff;
-use super::{cap_output, display_path, resolve_path, Tool, ToolEnv, ToolIo};
-use crate::item::{item_image_placeholder, ItemImage};
+use super::{Tool, ToolEnv, ToolIo, cap_output, display_path, resolve_path};
+use crate::item::{ItemImage, item_image_placeholder};
 use crate::provider::ToolDef;
 use crate::provider::ToolParam;
 use crate::text;
@@ -53,8 +53,15 @@ impl Tool for ReadTool {
         let Some(path) = args.get("path").and_then(Value::as_str) else {
             return "error: 'path' is required".into();
         };
-        let offset = args.get("offset").and_then(Value::as_i64).unwrap_or(1).max(1) as usize;
-        let limit = args.get("limit").and_then(Value::as_i64).map(|l| l.max(1) as usize);
+        let offset = args
+            .get("offset")
+            .and_then(Value::as_i64)
+            .unwrap_or(1)
+            .max(1) as usize;
+        let limit = args
+            .get("limit")
+            .and_then(Value::as_i64)
+            .map(|l| l.max(1) as usize);
 
         let resolved = resolve_path(&self.env, path);
         let display = display_path(&self.env, &resolved);
@@ -62,7 +69,7 @@ impl Tool for ReadTool {
             return format!("error: {denied}");
         }
         match std::fs::read(&resolved) {
-            Err(error) => return format!("error: cannot read {display}: {error}"),
+            Err(error) => format!("error: cannot read {display}: {error}"),
             Ok(bytes) => {
                 if let Some(image) = image_sniff::sniff(&bytes) {
                     return self.ingest_image(io, &display, &bytes, image);
@@ -94,7 +101,10 @@ impl ReadTool {
             );
         }
         if bytes.len() > 10 * 1024 * 1024 {
-            return format!("error: {display} is too large to attach ({} bytes)", bytes.len());
+            return format!(
+                "error: {display} is too large to attach ({} bytes)",
+                bytes.len()
+            );
         }
         let payload = ItemImage {
             mime: image.mime.to_string(),

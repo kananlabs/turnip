@@ -10,7 +10,7 @@ use serde_json::Value;
 use super::chat::{self, ChatDialect};
 use super::messages::{self, MessagesDialect};
 use super::responses::{self, ResponsesDialect};
-use super::{headers_from_json, Api, Context, Provider, StreamEvent, StreamObserver};
+use super::{Api, Context, Provider, StreamEvent, StreamObserver, headers_from_json};
 use crate::model::ModelInfo;
 use crate::transport::{
     HttpError, HttpTransport, RetryObserver, SseParser, StreamRequestError, Tick,
@@ -24,10 +24,7 @@ pub(crate) enum WireOutcome {
     Http(HttpError),
 }
 
-pub(crate) fn emit_all(
-    events: Vec<StreamEvent>,
-    observer: &mut dyn StreamObserver,
-) -> Result<()> {
+pub(crate) fn emit_all(events: Vec<StreamEvent>, observer: &mut dyn StreamObserver) -> Result<()> {
     for event in events {
         if !observer.on_event(event) {
             return Err(CoreError::Aborted);
@@ -92,8 +89,7 @@ pub(crate) fn stream_request(
                     let Ok(value) = serde_json::from_str::<Value>(&message.data) else {
                         continue;
                     };
-                    let (events, finished) =
-                        translator.feed(message.event.as_deref(), &value);
+                    let (events, finished) = translator.feed(message.event.as_deref(), &value);
                     emit_all(events, observer)?;
                     if finished {
                         return Ok(WireOutcome::Completed);
@@ -215,8 +211,10 @@ impl HttpProvider {
         }
     }
 
-
-    fn list_models_openai(&self, headers: &BTreeMap<String, String>) -> std::result::Result<Vec<ModelInfo>, String> {
+    fn list_models_openai(
+        &self,
+        headers: &BTreeMap<String, String>,
+    ) -> std::result::Result<Vec<ModelInfo>, String> {
         let url = format!("{}/models", self.endpoint.base_url);
         let body = self
             .transport
@@ -226,7 +224,10 @@ impl HttpProvider {
         parse_openai_models(&value)
     }
 
-    fn list_models_anthropic(&self, headers: &BTreeMap<String, String>) -> std::result::Result<Vec<ModelInfo>, String> {
+    fn list_models_anthropic(
+        &self,
+        headers: &BTreeMap<String, String>,
+    ) -> std::result::Result<Vec<ModelInfo>, String> {
         let mut models = Vec::new();
         let mut after: Option<String> = None;
         // Page until has_more clears; one round trip for typical setups.
@@ -240,12 +241,20 @@ impl HttpProvider {
                 .request("GET", &url, headers, None, Some(Duration::from_secs(10)))
                 .map_err(|e| e.to_string())?;
             let value: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-            for entry in value.get("data").and_then(Value::as_array).into_iter().flatten() {
+            for entry in value
+                .get("data")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
                 let Some(id) = entry.get("id").and_then(Value::as_str) else {
                     continue;
                 };
                 let mut info = ModelInfo::new(id);
-                info.description = entry.get("display_name").and_then(Value::as_str).map(String::from);
+                info.description = entry
+                    .get("display_name")
+                    .and_then(Value::as_str)
+                    .map(String::from);
                 models.push(info);
             }
             match (
@@ -290,7 +299,7 @@ fn parse_openai_models(value: &Value) -> std::result::Result<Vec<ModelInfo>, Str
         {
             let values: Vec<&str> = efforts.iter().filter_map(Value::as_str).collect();
             if !values.is_empty() {
-                info.efforts = crate::effort::EffortSet::from_iter(values.into_iter());
+                info.efforts = crate::effort::EffortSet::from_values(values.into_iter());
             }
         }
         models.push(info);
@@ -325,10 +334,10 @@ impl Provider for HttpProvider {
         if let Some(info) = self
             .cached_models()
             .and_then(|models| models.into_iter().find(|info| info.id == model))
+            && info.efforts.known
+            && !info.efforts.values.is_empty()
         {
-            if info.efforts.known && !info.efforts.values.is_empty() {
-                return info.efforts.values;
-            }
+            return info.efforts.values;
         }
         self.endpoint.efforts.clone()
     }
@@ -344,10 +353,10 @@ impl Provider for HttpProvider {
         let models = match self.list_models() {
             Ok(models) => models,
             Err(_) => {
-                if let Ok(mut guard) = self.models.lock() {
-                    if guard.is_none() {
-                        *guard = Some(Vec::new());
-                    }
+                if let Ok(mut guard) = self.models.lock()
+                    && guard.is_none()
+                {
+                    *guard = Some(Vec::new());
                 }
                 return None;
             }

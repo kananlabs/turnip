@@ -1,10 +1,10 @@
 //! OpenAI-compatible Chat Completions dialect: request construction and
 //! stream-event translation. Shared by every `openai`-family provider.
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::{Context, StreamEvent, StreamUsage, ToolDef};
-use crate::item::{image_keep_plan, item_image_placeholder, Item, ItemImage, StreamResponse};
+use crate::item::{Item, ItemImage, StreamResponse, image_keep_plan, item_image_placeholder};
 
 /// Dialect settings resolved from the provider definition and configuration.
 #[derive(Debug, Clone, Default)]
@@ -123,9 +123,7 @@ pub fn build_body(context: &Context, model: &str, dialect: &ChatDialect) -> Valu
                 };
                 match &mut run {
                     Some((_, _, calls)) => calls.push(call),
-                    None => {
-                        run = Some((String::new(), pending_reasoning.take(), vec![call]))
-                    }
+                    None => run = Some((String::new(), pending_reasoning.take(), vec![call])),
                 }
             }
             Item::ToolResult {
@@ -155,10 +153,10 @@ pub fn build_body(context: &Context, model: &str, dialect: &ChatDialect) -> Valu
     if dialect.send_stream_options {
         body.insert("stream_options".into(), json!({ "include_usage": true }));
     }
-    if let Some(effort) = context.effort {
-        if effort != "none" {
-            body.insert("reasoning_effort".into(), json!(effort));
-        }
+    if let Some(effort) = context.effort
+        && effort != "none"
+    {
+        body.insert("reasoning_effort".into(), json!(effort));
     }
     if !context.tools.is_empty() {
         body.insert("tools".into(), json!(tool_definitions(context.tools)));
@@ -239,9 +237,7 @@ impl ChatTranslator {
             self.usage = Some(usage);
         }
         if let Some(id) = chunk.get("id").and_then(Value::as_str) {
-            self.response
-                .get_or_insert_with(StreamResponse::default)
-                .id = Some(id.to_string());
+            self.response.get_or_insert_with(StreamResponse::default).id = Some(id.to_string());
         }
         if let Some(model) = chunk.get("model").and_then(Value::as_str) {
             self.response
@@ -254,8 +250,9 @@ impl ChatTranslator {
             .into_iter()
             .flatten()
         {
-            if let Some(reasoning) =
-                choice.pointer("/delta/reasoning_content").and_then(Value::as_str)
+            if let Some(reasoning) = choice
+                .pointer("/delta/reasoning_content")
+                .and_then(Value::as_str)
             {
                 events.push(StreamEvent::ReasoningDelta {
                     text: Some(reasoning.to_string()),
@@ -274,7 +271,10 @@ impl ChatTranslator {
                     text: text.to_string(),
                 });
             }
-            if let Some(calls) = choice.pointer("/delta/tool_calls").and_then(Value::as_array) {
+            if let Some(calls) = choice
+                .pointer("/delta/tool_calls")
+                .and_then(Value::as_array)
+            {
                 for call in calls {
                     self.feed_tool_call(call, &mut events);
                 }
@@ -318,15 +318,14 @@ impl ChatTranslator {
         } else if let (Some(id), Some(args)) = (
             pending.id.clone(),
             call.pointer("/function/arguments").and_then(Value::as_str),
-        ) {
-            if pending.args.len() > pending.delta_emitted {
-                // The whole accumulated tail since the last emission.
-                pending.delta_emitted = pending.args.len();
-                events.push(StreamEvent::ToolCallDelta {
-                    id,
-                    args_delta: args.to_string(),
-                });
-            }
+        ) && pending.args.len() > pending.delta_emitted
+        {
+            // The whole accumulated tail since the last emission.
+            pending.delta_emitted = pending.args.len();
+            events.push(StreamEvent::ToolCallDelta {
+                id,
+                args_delta: args.to_string(),
+            });
         }
     }
 
@@ -354,10 +353,10 @@ impl ChatTranslator {
             return events;
         }
         for call in &self.calls {
-            if call.started {
-                if let Some(id) = &call.id {
-                    events.push(StreamEvent::ToolCallEnd { id: id.clone() });
-                }
+            if call.started
+                && let Some(id) = &call.id
+            {
+                events.push(StreamEvent::ToolCallEnd { id: id.clone() });
             }
         }
         events.push(StreamEvent::Done {
@@ -374,20 +373,22 @@ fn parse_usage(value: Option<&Value>) -> Option<StreamUsage> {
     if usage.as_object().is_none_or(|o| o.is_empty()) {
         return None;
     }
-    let mut parsed = StreamUsage::default();
-    parsed.input_tokens = usage
-        .get("prompt_tokens")
-        .and_then(Value::as_i64)
-        .or_else(|| usage.get("input_tokens").and_then(Value::as_i64));
-    parsed.output_tokens = usage
-        .get("completion_tokens")
-        .and_then(Value::as_i64)
-        .or_else(|| usage.get("output_tokens").and_then(Value::as_i64));
-    parsed.cached_tokens = usage
-        .pointer("/prompt_tokens_details/cached_tokens")
-        .and_then(Value::as_i64)
-        .or_else(|| usage.get("cached_tokens").and_then(Value::as_i64));
-    parsed.cost = usage.get("cost").and_then(Value::as_f64);
+    let parsed = StreamUsage {
+        input_tokens: usage
+            .get("prompt_tokens")
+            .and_then(Value::as_i64)
+            .or_else(|| usage.get("input_tokens").and_then(Value::as_i64)),
+        output_tokens: usage
+            .get("completion_tokens")
+            .and_then(Value::as_i64)
+            .or_else(|| usage.get("output_tokens").and_then(Value::as_i64)),
+        cached_tokens: usage
+            .pointer("/prompt_tokens_details/cached_tokens")
+            .and_then(Value::as_i64)
+            .or_else(|| usage.get("cached_tokens").and_then(Value::as_i64)),
+        cost: usage.get("cost").and_then(Value::as_f64),
+        ..Default::default()
+    };
     Some(parsed)
 }
 
@@ -472,18 +473,24 @@ mod tests {
         let start = json!({"choices":[{"delta":{"tool_calls":[
             {"index":0,"id":"c1","function":{"name":"read","arguments":"{\"pa"}}]}}]});
         let events = translator.feed_chunk(&start);
-        assert!(matches!(&events[0], StreamEvent::ToolCallStart { id, name } if id == "c1" && name == "read"));
+        assert!(
+            matches!(&events[0], StreamEvent::ToolCallStart { id, name } if id == "c1" && name == "read")
+        );
         let delta = json!({"choices":[{"delta":{"tool_calls":[
             {"index":0,"function":{"arguments":"th\": 1}"}}]}}]});
         let events = translator.feed_chunk(&delta);
-        assert!(matches!(&events[0], StreamEvent::ToolCallDelta { id, args_delta } if id == "c1" && args_delta == "th\": 1}"));
+        assert!(
+            matches!(&events[0], StreamEvent::ToolCallDelta { id, args_delta } if id == "c1" && args_delta == "th\": 1}")
+        );
         let done = json!({"choices":[{"finish_reason":"tool_calls"}],
                           "usage":{"prompt_tokens":10,"completion_tokens":5}});
         translator.feed_chunk(&done);
         let events = translator.finish();
         assert!(matches!(&events[0], StreamEvent::ToolCallEnd { id } if id == "c1"));
         match &events[1] {
-            StreamEvent::Done { usage, stop_reason, .. } => {
+            StreamEvent::Done {
+                usage, stop_reason, ..
+            } => {
                 assert_eq!(usage.input_tokens, Some(10));
                 assert_eq!(usage.output_tokens, Some(5));
                 assert_eq!(stop_reason.as_deref(), Some("tool_calls"));
@@ -520,7 +527,13 @@ mod tests {
         let events = translator.feed_chunk(&json!({
             "choices":[{"delta":{"reasoning_content":"deep thought","content":"answer"}}]
         }));
-        assert!(matches!(&events[0], StreamEvent::ReasoningDelta { field: Some("reasoning_content"), .. }));
+        assert!(matches!(
+            &events[0],
+            StreamEvent::ReasoningDelta {
+                field: Some("reasoning_content"),
+                ..
+            }
+        ));
         assert!(matches!(&events[1], StreamEvent::TextDelta { text } if text == "answer"));
         let events = translator.feed_chunk(&json!({"error": {"message": "boom"}}));
         assert!(matches!(&events[0], StreamEvent::Error { message, .. } if message == "boom"));

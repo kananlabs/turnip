@@ -21,7 +21,7 @@ pub struct EffortSet {
 }
 
 impl EffortSet {
-    pub fn from_iter<'a>(values: impl Iterator<Item = &'a str>) -> Self {
+    pub fn from_values<'a>(values: impl Iterator<Item = &'a str>) -> Self {
         let mut set = EffortSet {
             known: true,
             ..Default::default()
@@ -58,11 +58,7 @@ impl EffortSet {
             return Some(requested);
         }
         let rank = effort_rank(requested);
-        let lower = rank.and_then(|r| {
-            (0..r)
-                .rev()
-                .find(|i| self.has(EFFORT_LADDER[*i]))
-        });
+        let lower = rank.and_then(|r| (0..r).rev().find(|i| self.has(EFFORT_LADDER[*i])));
         if let Some(index) = lower {
             return Some(EFFORT_LADDER[index]);
         }
@@ -76,7 +72,7 @@ mod tests {
     use super::*;
 
     fn set(values: &[&str]) -> EffortSet {
-        EffortSet::from_iter(values.iter().copied())
+        EffortSet::from_values(values.iter().copied())
     }
 
     #[test]

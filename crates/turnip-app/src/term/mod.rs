@@ -126,11 +126,7 @@ impl Terminal {
 
     /// Commit finished scrollback lines and repaint the live region as one
     /// synchronized frame. Empty `committed` leaves scrollback untouched.
-    pub fn draw(
-        &mut self,
-        committed: &[StyledLine],
-        live: &[StyledLine],
-    ) -> io::Result<()> {
+    pub fn draw(&mut self, committed: &[StyledLine], live: &[StyledLine]) -> io::Result<()> {
         self.draw_impl(committed, live, None)
     }
 

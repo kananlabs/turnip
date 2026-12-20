@@ -164,9 +164,14 @@ impl Item {
     /// and task-note messages are excluded. This is the unit /undo and /fork
     /// count, in memory and in the session file.
     pub fn is_typed_prompt(&self) -> bool {
-        matches!(self, Item::User { origin: ItemOrigin::None, .. })
+        matches!(
+            self,
+            Item::User {
+                origin: ItemOrigin::None,
+                ..
+            }
+        )
     }
-
 }
 
 /// Item kinds, for match ergonomics and display.
@@ -294,8 +299,7 @@ pub fn image_keep_plan(items: &[Item], image_input: bool) -> Vec<Vec<bool>> {
         };
         for (image_index, image) in images.iter().enumerate().rev() {
             let size = image.data_b64.len();
-            if count < IMAGE_REQUEST_MAX_COUNT
-                && bytes + size <= IMAGE_REQUEST_BASE64_BUDGET_BYTES
+            if count < IMAGE_REQUEST_MAX_COUNT && bytes + size <= IMAGE_REQUEST_BASE64_BUDGET_BYTES
             {
                 plan[item_index][image_index] = true;
                 count += 1;
@@ -325,11 +329,7 @@ pub fn items_user_turn_cut(items: &[Item], keep_user_turns: usize) -> usize {
 
 /// Like [`items_user_turn_cut`], counting only prompts at or after `start`.
 /// The cut never lands before `start`.
-pub fn items_user_turn_cut_from(
-    items: &[Item],
-    start: usize,
-    keep_user_turns: usize,
-) -> usize {
+pub fn items_user_turn_cut_from(items: &[Item], start: usize, keep_user_turns: usize) -> usize {
     let start = start.min(items.len());
     let mut seen = 0;
     for (index, item) in items.iter().enumerate().skip(start) {
@@ -370,9 +370,7 @@ pub fn item_estimate_tokens(item: &Item) -> usize {
             arguments,
             ..
         } => text_tokens(tool_name) + text_tokens(arguments),
-        Item::ToolResult {
-            output, images, ..
-        } => text_tokens(output) + images.len() * 1200,
+        Item::ToolResult { output, images, .. } => text_tokens(output) + images.len() * 1200,
         Item::Boundary | Item::Usage(_) => 0,
     }
 }
@@ -394,8 +392,7 @@ pub fn usage_totals<'a>(items: impl IntoIterator<Item = &'a Item>) -> StreamUsag
         totals.input_tokens = sum_opt(totals.input_tokens, usage.input_tokens);
         totals.output_tokens = sum_opt(totals.output_tokens, usage.output_tokens);
         totals.cached_tokens = sum_opt(totals.cached_tokens, usage.cached_tokens);
-        totals.cache_write_tokens =
-            sum_opt(totals.cache_write_tokens, usage.cache_write_tokens);
+        totals.cache_write_tokens = sum_opt(totals.cache_write_tokens, usage.cache_write_tokens);
         totals.cache_write_1h_tokens =
             sum_opt(totals.cache_write_1h_tokens, usage.cache_write_1h_tokens);
         totals.cost = match (totals.cost, usage.cost) {
@@ -431,12 +428,14 @@ mod tests {
     #[test]
     fn typed_prompts_exclude_synthetic_origins() {
         assert!(Item::user("hi").is_typed_prompt());
-        assert!(!Item::User {
-            text: "hi".into(),
-            images: vec![],
-            origin: ItemOrigin::Continuation
-        }
-        .is_typed_prompt());
+        assert!(
+            !Item::User {
+                text: "hi".into(),
+                images: vec![],
+                origin: ItemOrigin::Continuation
+            }
+            .is_typed_prompt()
+        );
     }
 
     #[test]
@@ -477,13 +476,13 @@ mod tests {
             Item::User {
                 text: "summary".into(),
                 images: vec![],
-                origin: ItemOrigin::CompactSeed
+                origin: ItemOrigin::CompactSeed,
             },
             Item::user("hi"),
             Item::User {
                 text: "newer summary".into(),
                 images: vec![],
-                origin: ItemOrigin::CompactSeed
+                origin: ItemOrigin::CompactSeed,
             },
             Item::user("again"),
         ];

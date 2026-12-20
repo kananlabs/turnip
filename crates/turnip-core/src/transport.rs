@@ -188,10 +188,10 @@ fn log_transcript(path: &Option<PathBuf>, record: serde_json::Value) {
         return;
     };
     let _ = crate::private::ensure_private_parent(path);
-    if let Ok(mut file) = crate::private::open_private_append(path) {
-        if let Ok(line) = serde_json::to_string(&record) {
-            let _ = writeln!(file, "{line}");
-        }
+    if let Ok(mut file) = crate::private::open_private_append(path)
+        && let Ok(line) = serde_json::to_string(&record)
+    {
+        let _ = writeln!(file, "{line}");
     }
 }
 
@@ -323,10 +323,10 @@ impl HttpTransport {
                 "body": body,
             }),
         );
-        let mut request = self.client.post(url).header(
-            "Content-Type",
-            "application/x-www-form-urlencoded",
-        );
+        let mut request = self
+            .client
+            .post(url)
+            .header("Content-Type", "application/x-www-form-urlencoded");
         for (name, value) in headers {
             request = request.header(name, value);
         }
@@ -529,11 +529,7 @@ impl SseReader {
     /// in a socket read exits when that read returns (the connection is
     /// abandoned, not forcibly closed). Returns Ok(None) at end of stream, or
     /// Err on abort or read failure.
-    pub fn next_chunk(
-        &self,
-        tick: &mut dyn Tick,
-        idle_timeout_ms: u64,
-    ) -> Result<Option<Vec<u8>>> {
+    pub fn next_chunk(&self, tick: &mut dyn Tick, idle_timeout_ms: u64) -> Result<Option<Vec<u8>>> {
         let idle = Instant::now();
         loop {
             match self.receiver.recv_timeout(Duration::from_millis(50)) {
@@ -623,15 +619,19 @@ mod tests {
     #[test]
     fn transcript_files_are_private() {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!(
-            "turnip-transcript-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let root = std::env::temp_dir().join(format!("turnip-transcript-{}", uuid::Uuid::new_v4()));
         let path = root.join("logs").join("transcript.jsonl");
         log_transcript(&Some(path.clone()), serde_json::json!({"a": 1}));
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(
-            std::fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777,
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(path.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
             0o700
         );
         std::fs::remove_dir_all(root).ok();

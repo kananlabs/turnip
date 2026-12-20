@@ -88,9 +88,24 @@ fn family_rank(id: &str) -> u8 {
     let id = id.to_ascii_lowercase();
     // Preferred families first, then known-but-less-preferred, then unknown.
     const PREFERRED: &[&str] = &[
-        "sonnet", "opencoder", "gpt-5", "gpt-4.1", "gpt-4o", "o3", "o4-mini", "gemini-3",
-        "gemini-2.5", "grok-4", "kimi-k2", "qwen3-coder", "glm-4.6", "deepseek-chat",
-        "deepseek-reasoner", "grok-code", "claude-opus", "claude-haiku",
+        "sonnet",
+        "opencoder",
+        "gpt-5",
+        "gpt-4.1",
+        "gpt-4o",
+        "o3",
+        "o4-mini",
+        "gemini-3",
+        "gemini-2.5",
+        "grok-4",
+        "kimi-k2",
+        "qwen3-coder",
+        "glm-4.6",
+        "deepseek-chat",
+        "deepseek-reasoner",
+        "grok-code",
+        "claude-opus",
+        "claude-haiku",
     ];
     for (index, family) in PREFERRED.iter().enumerate() {
         if id.contains(family) {
@@ -111,10 +126,7 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
             (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
                 let a_num = take_digits(&mut a);
                 let b_num = take_digits(&mut b);
-                let ord = a_num
-                    .len()
-                    .cmp(&b_num.len())
-                    .then_with(|| a_num.cmp(b_num));
+                let ord = a_num.len().cmp(&b_num.len()).then_with(|| a_num.cmp(b_num));
                 if ord != std::cmp::Ordering::Equal {
                     return ord;
                 }
@@ -147,15 +159,21 @@ mod tests {
 
     #[test]
     fn natural_order_prefers_newer_versions() {
-        assert_eq!(natural_cmp("gpt-4o-2024-11-20", "gpt-4o-2024-05-13"), std::cmp::Ordering::Greater);
-        assert_eq!(natural_cmp("qwen3:8b", "qwen3:14b"), std::cmp::Ordering::Less);
+        assert_eq!(
+            natural_cmp("gpt-4o-2024-11-20", "gpt-4o-2024-05-13"),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(
+            natural_cmp("qwen3:8b", "qwen3:14b"),
+            std::cmp::Ordering::Less
+        );
         assert_eq!(natural_cmp("m2", "m10"), std::cmp::Ordering::Less);
         assert_eq!(natural_cmp("abc", "abd"), std::cmp::Ordering::Less);
     }
 
     #[test]
     fn sort_is_best_first() {
-        let mut models = vec!["llama3:8b".to_string(), "gpt-5.2".to_string()];
+        let mut models = ["llama3:8b".to_string(), "gpt-5.2".to_string()];
         models.sort_by(|a, b| compare_model_ids(a, b));
         assert_eq!(models[0], "gpt-5.2");
     }

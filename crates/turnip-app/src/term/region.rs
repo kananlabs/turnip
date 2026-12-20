@@ -404,10 +404,7 @@ mod tests {
     #[test]
     fn steady_repaint_only_rewrites_changed_rows() {
         let mut screen = Screen::new(20, 8);
-        screen.render(&[
-            StyledLine::plain("status a"),
-            StyledLine::plain("> hi"),
-        ]);
+        screen.render(&[StyledLine::plain("status a"), StyledLine::plain("> hi")]);
         let mut bytes = Vec::new();
         screen
             .region

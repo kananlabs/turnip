@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::item::{items_user_turn_cut, Item, ItemOrigin};
+use crate::item::{Item, ItemOrigin, items_user_turn_cut};
 use crate::{CoreError, Result};
 
 /// FNV-1a over the cwd: the bucket name grouping one working directory's
@@ -375,7 +375,7 @@ impl SessionLog {
         self.written = 0;
         self.pending = None;
         self.meta.id = uuid::Uuid::new_v4().to_string();
-        if let Some(cwd) = std::env::current_dir().ok() {
+        if let Ok(cwd) = std::env::current_dir() {
             self.path = bucket_dir(&cwd)
                 .map(|dir| dir.join(format!("{}-{}.jsonl", file_timestamp_now(), self.meta.id)))
                 .unwrap_or_else(|| self.path.clone());
@@ -488,7 +488,9 @@ pub fn load_all(path: &Path) -> Result<SessionLoaded> {
 /// request; move it (and the reasoning directly feeding it) to retired.
 fn retire_incomplete_tail(items: &mut Vec<Item>, retired: &mut Vec<Item>) {
     let has_result = |items: &[Item], id: &str| {
-        items.iter().any(|i| matches!(i, Item::ToolResult { call_id, .. } if call_id == id))
+        items
+            .iter()
+            .any(|i| matches!(i, Item::ToolResult { call_id, .. } if call_id == id))
     };
     loop {
         let incomplete = matches!(
@@ -550,9 +552,7 @@ pub fn fork_file(
         writeln!(
             file,
             "{}",
-            serde_json::to_string(&LogRecord::Retired(RetiredRecord {
-                item: item.clone(),
-            }))?
+            serde_json::to_string(&LogRecord::Retired(RetiredRecord { item: item.clone() }))?
         )?;
     }
     if worked_ms > 0 {
@@ -600,7 +600,7 @@ pub fn list(cwd: &Path) -> Vec<SessionEntry> {
         };
         entries.push((mtime.as_nanos(), entry));
     }
-    entries.sort_by(|a, b| b.0.cmp(&a.0));
+    entries.sort_by_key(|(mtime, _)| std::cmp::Reverse(*mtime));
     entries.into_iter().map(|(_, entry)| entry).collect()
 }
 
@@ -694,7 +694,10 @@ pub fn prune_expired(cwd: &Path, retention_days: i64) {
                 let Ok(child_meta) = child.metadata() else {
                     continue;
                 };
-                if child_meta.modified().is_ok_and(|modified| modified < cutoff) {
+                if child_meta
+                    .modified()
+                    .is_ok_and(|modified| modified < cutoff)
+                {
                     let _ = std::fs::remove_file(child.path());
                 }
             }
@@ -920,12 +923,21 @@ mod tests {
         log.begin();
         log.append(&[Item::user("secret")]);
         log.flush();
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
 
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         let _resumed = SessionLog::resume(&path, "openai", Some("gpt"), None, None, 1).unwrap();
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 

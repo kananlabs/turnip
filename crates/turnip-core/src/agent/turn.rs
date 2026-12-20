@@ -96,7 +96,9 @@ impl TurnAssembly {
             StreamEvent::Done {
                 usage, response, ..
             } => {
-                self.usage.get_or_insert_with(StreamUsage::empty).absorb(usage);
+                self.usage
+                    .get_or_insert_with(StreamUsage::empty)
+                    .absorb(usage);
                 if response.is_some() {
                     self.response = response.clone();
                 }
@@ -111,7 +113,9 @@ impl TurnAssembly {
                     self.error_message = Some(message.clone());
                 }
                 if let Some(usage) = usage {
-                    self.usage.get_or_insert_with(StreamUsage::empty).absorb(usage);
+                    self.usage
+                        .get_or_insert_with(StreamUsage::empty)
+                        .absorb(usage);
                 }
                 if response.is_some() {
                     self.response = response.clone();
@@ -194,12 +198,16 @@ mod tests {
             "m",
         );
         assembly.consume(
-            &StreamEvent::TextDelta { text: "Hello ".into() },
+            &StreamEvent::TextDelta {
+                text: "Hello ".into(),
+            },
             "p",
             "m",
         );
         assembly.consume(
-            &StreamEvent::TextDelta { text: "world".into() },
+            &StreamEvent::TextDelta {
+                text: "world".into(),
+            },
             "p",
             "m",
         );
@@ -231,17 +239,23 @@ mod tests {
         let items = sealed.items;
         assert_eq!(items.len(), 3);
         assert_eq!(sealed.calls.len(), 1);
-        assert!(matches!(&items[0], Item::Reasoning { text: Some(t), field: Some(f), .. } if t == "hm" && f == "thinking"));
+        assert!(
+            matches!(&items[0], Item::Reasoning { text: Some(t), field: Some(f), .. } if t == "hm" && f == "thinking")
+        );
         assert!(matches!(&items[1], Item::Assistant { text, .. } if text == "Hello world"));
-        assert!(matches!(&items[2], Item::ToolCall { call_id, tool_name, arguments }
-            if call_id == "c1" && tool_name == "bash" && arguments == "{\"command\": \"ls\"}"));
+        assert!(
+            matches!(&items[2], Item::ToolCall { call_id, tool_name, arguments }
+            if call_id == "c1" && tool_name == "bash" && arguments == "{\"command\": \"ls\"}")
+        );
     }
 
     #[test]
     fn abort_repair_keeps_text_drops_rest() {
         let mut assembly = TurnAssembly::new();
         assembly.consume(
-            &StreamEvent::TextDelta { text: "partial".into() },
+            &StreamEvent::TextDelta {
+                text: "partial".into(),
+            },
             "p",
             "m",
         );
@@ -257,6 +271,12 @@ mod tests {
         let sealed = assembly.seal();
         assert_eq!(sealed.items.len(), 1);
         assert!(sealed.calls.is_empty());
-        assert!(matches!(&sealed.items[0], Item::Assistant { origin: ItemOrigin::Interrupted, .. }));
+        assert!(matches!(
+            &sealed.items[0],
+            Item::Assistant {
+                origin: ItemOrigin::Interrupted,
+                ..
+            }
+        ));
     }
 }

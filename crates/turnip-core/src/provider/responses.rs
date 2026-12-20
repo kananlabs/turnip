@@ -3,10 +3,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::{Context, StreamEvent, StreamUsage, ToolDef};
-use crate::item::{image_keep_plan, item_image_placeholder, Item, ItemImage, StreamResponse};
+use crate::item::{Item, ItemImage, StreamResponse, image_keep_plan, item_image_placeholder};
 
 /// Dialect settings resolved from the provider definition and configuration.
 #[derive(Debug, Clone)]
@@ -46,11 +46,7 @@ fn user_content(text: &str, images: &[ItemImage], keep: &[bool]) -> Value {
     Value::Array(parts)
 }
 
-fn tool_result_output(
-    output: &str,
-    images: &[ItemImage],
-    keep: &[bool],
-) -> Value {
+fn tool_result_output(output: &str, images: &[ItemImage], keep: &[bool]) -> Value {
     if images.is_empty() {
         if output.trim().is_empty() {
             return Value::String("(no tool output)".into());
@@ -141,10 +137,10 @@ pub fn build_body(context: &Context, model: &str, dialect: &ResponsesDialect) ->
                 {
                     continue;
                 }
-                if let Ok(value) = serde_json::from_str::<Value>(raw) {
-                    if value.get("type").and_then(Value::as_str) == Some("reasoning") {
-                        input.push(value);
-                    }
+                if let Ok(value) = serde_json::from_str::<Value>(raw)
+                    && value.get("type").and_then(Value::as_str) == Some("reasoning")
+                {
+                    input.push(value);
                 }
             }
             Item::Reasoning { .. } | Item::Boundary | Item::Usage(_) => {}
@@ -156,22 +152,22 @@ pub fn build_body(context: &Context, model: &str, dialect: &ResponsesDialect) ->
     body.insert("input".into(), Value::Array(input));
     body.insert("stream".into(), json!(true));
     body.insert("store".into(), json!(false));
-    if let Some(system) = context.system_prompt {
-        if !system.is_empty() {
-            body.insert("instructions".into(), json!(system));
-        }
+    if let Some(system) = context.system_prompt
+        && !system.is_empty()
+    {
+        body.insert("instructions".into(), json!(system));
     }
     if !context.tools.is_empty() {
         body.insert("tools".into(), json!(tool_definitions(context.tools)));
     }
-    if let Some(effort) = context.effort {
-        if effort != "none" {
-            body.insert(
-                "reasoning".into(),
-                json!({ "effort": effort, "summary": "auto" }),
-            );
-            body.insert("include".into(), json!(["reasoning.encrypted_content"]));
-        }
+    if let Some(effort) = context.effort
+        && effort != "none"
+    {
+        body.insert(
+            "reasoning".into(),
+            json!({ "effort": effort, "summary": "auto" }),
+        );
+        body.insert("include".into(), json!(["reasoning.encrypted_content"]));
     }
     if !context.session_id.is_empty() {
         let cache_key: String = context.session_id.chars().take(64).collect();
@@ -213,11 +209,11 @@ fn reconcile_arguments(call: &mut PendingTool, full: &str) -> Option<String> {
         call.args = full.to_string();
         return (!full.is_empty()).then(|| full.to_string());
     }
-    if let Some(suffix) = full.strip_prefix(call.args.as_str()) {
-        if !suffix.is_empty() {
-            call.args = full.to_string();
-            return Some(suffix.to_string());
-        }
+    if let Some(suffix) = full.strip_prefix(call.args.as_str())
+        && !suffix.is_empty()
+    {
+        call.args = full.to_string();
+        return Some(suffix.to_string());
     }
     None
 }
@@ -227,22 +223,24 @@ fn parse_usage(value: Option<&Value>) -> Option<StreamUsage> {
     if usage.as_object().is_none_or(|object| object.is_empty()) {
         return None;
     }
-    let mut parsed = StreamUsage::default();
-    parsed.input_tokens = usage
-        .get("input_tokens")
-        .and_then(Value::as_i64)
-        .or_else(|| usage.get("prompt_tokens").and_then(Value::as_i64));
-    parsed.output_tokens = usage
-        .get("output_tokens")
-        .and_then(Value::as_i64)
-        .or_else(|| usage.get("completion_tokens").and_then(Value::as_i64));
-    parsed.cached_tokens = usage
-        .pointer("/input_tokens_details/cached_tokens")
-        .and_then(Value::as_i64)
-        .or_else(|| usage.get("cached_tokens").and_then(Value::as_i64));
-    parsed.cache_write_tokens = usage
-        .pointer("/input_tokens_details/cache_write_tokens")
-        .and_then(Value::as_i64);
+    let parsed = StreamUsage {
+        input_tokens: usage
+            .get("input_tokens")
+            .and_then(Value::as_i64)
+            .or_else(|| usage.get("prompt_tokens").and_then(Value::as_i64)),
+        output_tokens: usage
+            .get("output_tokens")
+            .and_then(Value::as_i64)
+            .or_else(|| usage.get("completion_tokens").and_then(Value::as_i64)),
+        cached_tokens: usage
+            .pointer("/input_tokens_details/cached_tokens")
+            .and_then(Value::as_i64)
+            .or_else(|| usage.get("cached_tokens").and_then(Value::as_i64)),
+        cache_write_tokens: usage
+            .pointer("/input_tokens_details/cache_write_tokens")
+            .and_then(Value::as_i64),
+        ..Default::default()
+    };
     Some(parsed)
 }
 
@@ -279,9 +277,7 @@ pub struct ResponsesTranslator {
 impl ResponsesTranslator {
     fn capture_response(&mut self, response: &Value) {
         if let Some(id) = response.get("id").and_then(Value::as_str) {
-            self.response
-                .get_or_insert_with(StreamResponse::default)
-                .id = Some(id.to_string());
+            self.response.get_or_insert_with(StreamResponse::default).id = Some(id.to_string());
         }
         if let Some(model) = response.get("model").and_then(Value::as_str) {
             self.response
@@ -321,17 +317,20 @@ impl ResponsesTranslator {
             call.id = id.clone();
             call.name = name.clone();
             call.started = true;
-            events.push(StreamEvent::ToolCallStart { id: id.clone(), name });
+            events.push(StreamEvent::ToolCallStart {
+                id: id.clone(),
+                name,
+            });
         }
-        if let Some(arguments) = item.get("arguments").and_then(Value::as_str) {
-            if !arguments.is_empty() {
-                let delta = reconcile_arguments(call, arguments);
-                if let Some(delta) = delta {
-                    events.push(StreamEvent::ToolCallDelta {
-                        id: call.id.clone(),
-                        args_delta: delta,
-                    });
-                }
+        if let Some(arguments) = item.get("arguments").and_then(Value::as_str)
+            && !arguments.is_empty()
+        {
+            let delta = reconcile_arguments(call, arguments);
+            if let Some(delta) = delta {
+                events.push(StreamEvent::ToolCallDelta {
+                    id: call.id.clone(),
+                    args_delta: delta,
+                });
             }
         }
     }
@@ -374,13 +373,13 @@ impl ResponsesTranslator {
                 let Some(call) = self.calls.get_mut(&index) else {
                     return;
                 };
-                if let Some(arguments) = item.get("arguments").and_then(Value::as_str) {
-                    if let Some(delta) = reconcile_arguments(call, arguments) {
-                        events.push(StreamEvent::ToolCallDelta {
-                            id: call.id.clone(),
-                            args_delta: delta,
-                        });
-                    }
+                if let Some(arguments) = item.get("arguments").and_then(Value::as_str)
+                    && let Some(delta) = reconcile_arguments(call, arguments)
+                {
+                    events.push(StreamEvent::ToolCallDelta {
+                        id: call.id.clone(),
+                        args_delta: delta,
+                    });
                 }
                 if !call.ended {
                     call.ended = true;
@@ -397,13 +396,14 @@ impl ResponsesTranslator {
         let mut indices: Vec<u64> = self.calls.keys().copied().collect();
         indices.sort_unstable();
         for index in indices {
-            if let Some(call) = self.calls.get_mut(&index) {
-                if call.started && !call.ended {
-                    call.ended = true;
-                    events.push(StreamEvent::ToolCallEnd {
-                        id: call.id.clone(),
-                    });
-                }
+            if let Some(call) = self.calls.get_mut(&index)
+                && call.started
+                && !call.ended
+            {
+                call.ended = true;
+                events.push(StreamEvent::ToolCallEnd {
+                    id: call.id.clone(),
+                });
             }
         }
     }
@@ -470,7 +470,10 @@ impl ResponsesTranslator {
                 }
             }
             "response.output_item.added" => {
-                let index = event.get("output_index").and_then(Value::as_u64).unwrap_or(0);
+                let index = event
+                    .get("output_index")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
                 if let Some(item) = event.get("item") {
                     self.output_item_added(index, item, &mut events);
                 }
@@ -494,7 +497,10 @@ impl ResponsesTranslator {
                 });
             }
             "response.output_text.delta" | "response.refusal.delta" => {
-                let index = event.get("output_index").and_then(Value::as_u64).unwrap_or(0);
+                let index = event
+                    .get("output_index")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
                 self.text_seen.insert(index);
                 if let Some(delta) = event.get("delta").and_then(Value::as_str) {
                     events.push(StreamEvent::TextDelta {
@@ -503,43 +509,48 @@ impl ResponsesTranslator {
                 }
             }
             "response.function_call_arguments.delta" => {
-                let index = event.get("output_index").and_then(Value::as_u64).unwrap_or(0);
-                if let Some(delta) = event.get("delta").and_then(Value::as_str) {
-                    if let Some(call) = self.calls.get_mut(&index) {
-                        call.args.push_str(delta);
-                        events.push(StreamEvent::ToolCallDelta {
-                            id: call.id.clone(),
-                            args_delta: delta.to_string(),
-                        });
-                    }
+                let index = event
+                    .get("output_index")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                if let Some(delta) = event.get("delta").and_then(Value::as_str)
+                    && let Some(call) = self.calls.get_mut(&index)
+                {
+                    call.args.push_str(delta);
+                    events.push(StreamEvent::ToolCallDelta {
+                        id: call.id.clone(),
+                        args_delta: delta.to_string(),
+                    });
                 }
             }
             "response.function_call_arguments.done" => {
-                let index = event.get("output_index").and_then(Value::as_u64).unwrap_or(0);
-                if let Some(full) = event.get("arguments").and_then(Value::as_str) {
-                    if let Some(call) = self.calls.get_mut(&index) {
-                        if let Some(delta) = reconcile_arguments(call, full) {
-                            events.push(StreamEvent::ToolCallDelta {
-                                id: call.id.clone(),
-                                args_delta: delta,
-                            });
-                        }
-                    }
+                let index = event
+                    .get("output_index")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                if let Some(full) = event.get("arguments").and_then(Value::as_str)
+                    && let Some(call) = self.calls.get_mut(&index)
+                    && let Some(delta) = reconcile_arguments(call, full)
+                {
+                    events.push(StreamEvent::ToolCallDelta {
+                        id: call.id.clone(),
+                        args_delta: delta,
+                    });
                 }
             }
             "response.output_item.done" => {
-                let index = event.get("output_index").and_then(Value::as_u64).unwrap_or(0);
+                let index = event
+                    .get("output_index")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
                 if let Some(item) = event.get("item") {
                     self.output_item_done(index, item, &mut events);
                 }
             }
             "response.completed" | "response.incomplete" => {
                 let response = event.get("response").cloned().unwrap_or_default();
-                let finished = self.terminal_response(
-                    &response,
-                    kind == "response.incomplete",
-                    &mut events,
-                );
+                let finished =
+                    self.terminal_response(&response, kind == "response.incomplete", &mut events);
                 return (events, finished);
             }
             "response.done" => {
@@ -765,32 +776,42 @@ mod tests {
             "output_index": 0,
             "delta": "thinking"
         }));
-        assert!(matches!(&events[0], StreamEvent::ReasoningDelta { text: Some(t), .. } if t == "thinking"));
+        assert!(
+            matches!(&events[0], StreamEvent::ReasoningDelta { text: Some(t), .. } if t == "thinking")
+        );
         let (events, _) = translator.feed(&json!({
             "type": "response.output_item.done",
             "output_index": 0,
             "item": {"type": "reasoning", "id": "rs_1", "encrypted_content": "enc"}
         }));
-        assert!(matches!(&events[0], StreamEvent::ReasoningItem { json } if json.contains("encrypted_content")));
+        assert!(
+            matches!(&events[0], StreamEvent::ReasoningItem { json } if json.contains("encrypted_content"))
+        );
 
         let (events, _) = translator.feed(&json!({
             "type": "response.output_item.added",
             "output_index": 1,
             "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "bash", "arguments": ""}
         }));
-        assert!(matches!(&events[0], StreamEvent::ToolCallStart { id, name } if id == "call_1" && name == "bash"));
+        assert!(
+            matches!(&events[0], StreamEvent::ToolCallStart { id, name } if id == "call_1" && name == "bash")
+        );
         let (events, _) = translator.feed(&json!({
             "type": "response.function_call_arguments.delta",
             "output_index": 1,
             "delta": "{\"command\":"
         }));
-        assert!(matches!(&events[0], StreamEvent::ToolCallDelta { id, args_delta } if id == "call_1" && args_delta == "{\"command\":"));
+        assert!(
+            matches!(&events[0], StreamEvent::ToolCallDelta { id, args_delta } if id == "call_1" && args_delta == "{\"command\":")
+        );
         let (events, _) = translator.feed(&json!({
             "type": "response.function_call_arguments.done",
             "output_index": 1,
             "arguments": "{\"command\":\"ls\"}"
         }));
-        assert!(matches!(&events[0], StreamEvent::ToolCallDelta { args_delta, .. } if args_delta == "\"ls\"}"));
+        assert!(
+            matches!(&events[0], StreamEvent::ToolCallDelta { args_delta, .. } if args_delta == "\"ls\"}")
+        );
         let (events, _) = translator.feed(&json!({
             "type": "response.output_item.done",
             "output_index": 1,
@@ -813,9 +834,11 @@ mod tests {
         }));
         assert!(finished);
         let done = events.iter().find_map(|event| match event {
-            StreamEvent::Done { stop_reason, usage, response } => {
-                Some((stop_reason.clone(), *usage, response.clone()))
-            }
+            StreamEvent::Done {
+                stop_reason,
+                usage,
+                response,
+            } => Some((stop_reason.clone(), *usage, response.clone())),
             _ => None,
         });
         let (stop_reason, usage, response) = done.unwrap();
@@ -842,7 +865,9 @@ mod tests {
             "response": {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}
         }));
         assert!(finished);
-        assert!(matches!(&events[0], StreamEvent::Done { stop_reason: Some(r), .. } if r == "length"));
+        assert!(
+            matches!(&events[0], StreamEvent::Done { stop_reason: Some(r), .. } if r == "length")
+        );
 
         let mut translator = ResponsesTranslator::default();
         let (events, finished) = translator.feed(&json!({
@@ -850,11 +875,15 @@ mod tests {
             "response": {"status": "incomplete", "incomplete_details": {"reason": "content_filter"}}
         }));
         assert!(finished);
-        assert!(matches!(&events[0], StreamEvent::Error { message, .. } if message.contains("content_filter")));
+        assert!(
+            matches!(&events[0], StreamEvent::Error { message, .. } if message.contains("content_filter"))
+        );
 
         let mut translator = ResponsesTranslator::default();
         let events = translator.finish();
-        assert!(matches!(&events[0], StreamEvent::Error { message, .. } if message.contains("terminal")));
+        assert!(
+            matches!(&events[0], StreamEvent::Error { message, .. } if message.contains("terminal"))
+        );
     }
 
     #[test]

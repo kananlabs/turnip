@@ -2,13 +2,11 @@
 //! so long conversations keep fitting the context window.
 
 use crate::config::Config;
-use crate::item::{
-    item_estimate_tokens, Item, ItemOrigin, StreamUsage, TurnUsage,
-};
+use crate::item::{Item, ItemOrigin, StreamUsage, TurnUsage, item_estimate_tokens};
 use crate::provider::{AbortSignal, Context, Provider, StreamEvent, StreamObserver};
 
-use super::r#loop::TurnHooks;
 use super::AgentSession;
+use super::r#loop::TurnHooks;
 
 const SUMMARY_INSTRUCTIONS: &str = "You are summarizing a conversation between a user and a \
 coding assistant so it can continue with a fresh context. Write a dense, factual summary in \

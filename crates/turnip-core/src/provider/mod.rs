@@ -10,8 +10,8 @@ pub mod registry;
 pub mod responses;
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -81,10 +81,7 @@ impl ToolDef {
             let mut schema = serde_json::Map::new();
             schema.insert("type".into(), Value::String(param.r#type.into()));
             if let Some(item_type) = param.item_type {
-                schema.insert(
-                    "items".into(),
-                    serde_json::json!({ "type": item_type }),
-                );
+                schema.insert("items".into(), serde_json::json!({ "type": item_type }));
             }
             schema.insert(
                 "description".into(),
@@ -269,10 +266,7 @@ pub fn api_error_message(body: &str) -> String {
 
 /// Serialize headers from a `{"name": "value"}` JSON object, substituting
 /// `{session_id}` in values.
-pub fn headers_from_json(
-    object: Option<&str>,
-    session_id: &str,
-) -> BTreeMap<String, String> {
+pub fn headers_from_json(object: Option<&str>, session_id: &str) -> BTreeMap<String, String> {
     let mut headers = BTreeMap::new();
     let Some(object) = object else {
         return headers;

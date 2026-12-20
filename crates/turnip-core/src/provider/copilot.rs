@@ -10,13 +10,13 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::chat::{self, ChatDialect};
-use super::http::{stream_request, WireOutcome};
+use super::http::{WireOutcome, stream_request};
 use super::messages::{self, MessagesDialect};
 use super::responses::{self, ResponsesDialect};
-use super::{headers_from_json, Api, Context, Provider, StreamEvent, StreamObserver};
+use super::{Api, Context, Provider, StreamEvent, StreamObserver, headers_from_json};
 use crate::auth::{self, OAuthCredential};
 use crate::effort::EffortSet;
 use crate::item::Item;
@@ -162,10 +162,7 @@ fn start_device_flow(
         .request_form(
             &device_url,
             &headers,
-            &[
-                ("client_id", client_id.as_str()),
-                ("scope", "read:user"),
-            ],
+            &[("client_id", client_id.as_str()), ("scope", "read:user")],
             Some(Duration::from_secs(15)),
         )
         .map_err(|error| format!("GitHub device flow failed: {error}"))?;
@@ -222,26 +219,20 @@ fn poll_device_token_once(
         ("device_code", device.device_code.as_str()),
         ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
     ];
-    let body = match transport.request_form(
-        &token_url,
-        &headers,
-        &form,
-        Some(Duration::from_secs(15)),
-    ) {
-        Ok(body) => body,
-        Err(error) => {
-            let message = error.message.trim();
-            if message == "authorization_pending" {
-                return Ok(PollResult::Pending);
+    let body =
+        match transport.request_form(&token_url, &headers, &form, Some(Duration::from_secs(15))) {
+            Ok(body) => body,
+            Err(error) => {
+                let message = error.message.trim();
+                if message == "authorization_pending" {
+                    return Ok(PollResult::Pending);
+                }
+                if message == "slow_down" {
+                    return Ok(PollResult::SlowDown(None));
+                }
+                return Ok(PollResult::Failed(format!("Device flow failed: {error}")));
             }
-            if message == "slow_down" {
-                return Ok(PollResult::SlowDown(None));
-            }
-            return Ok(PollResult::Failed(format!(
-                "Device flow failed: {error}"
-            )));
-        }
-    };
+        };
     let value: Value = serde_json::from_str(&body)
         .map_err(|error| format!("invalid GitHub device token response: {error}"))?;
     if let Some(token) = value.get("access_token").and_then(Value::as_str) {
@@ -250,9 +241,7 @@ fn poll_device_token_once(
     if let Some(error) = value.get("error").and_then(Value::as_str) {
         return Ok(match error {
             "authorization_pending" => PollResult::Pending,
-            "slow_down" => PollResult::SlowDown(
-                value.get("interval").and_then(Value::as_u64),
-            ),
+            "slow_down" => PollResult::SlowDown(value.get("interval").and_then(Value::as_u64)),
             other => {
                 let description = value
                     .get("error_description")
@@ -309,12 +298,20 @@ fn refresh_copilot_token(
     refresh_token: &str,
     enterprise_domain: Option<&str>,
 ) -> std::result::Result<OAuthCredential, String> {
-    let domain = enterprise_domain.filter(|d| !d.is_empty()).unwrap_or("github.com");
+    let domain = enterprise_domain
+        .filter(|d| !d.is_empty())
+        .unwrap_or("github.com");
     let (_, _, token_url) = copilot_urls(domain);
     let mut headers = base_copilot_headers(refresh_token);
     headers.insert("Accept".into(), "application/json".into());
     let body = transport
-        .request("GET", &token_url, &headers, None, Some(Duration::from_secs(15)))
+        .request(
+            "GET",
+            &token_url,
+            &headers,
+            None,
+            Some(Duration::from_secs(15)),
+        )
         .map_err(|error| {
             format!(
                 "GitHub Copilot token exchange failed: {error} — try `turnip login github-copilot`"
@@ -387,10 +384,7 @@ fn enable_pending_models(
         })
         .collect();
     for id in ids {
-        let url = format!(
-            "{}/models/{id}/policy",
-            base_url.trim_end_matches('/')
-        );
+        let url = format!("{}/models/{id}/policy", base_url.trim_end_matches('/'));
         let mut headers = base_copilot_headers(token);
         headers.insert("openai-intent".into(), "chat-policy".into());
         headers.insert("x-interaction-type".into(), "chat-policy".into());
@@ -424,11 +418,7 @@ pub fn login(
         device.verification_uri, device.user_code
     ));
     let github_token = poll_device_token(transport, domain, &device)?;
-    let credential = refresh_copilot_token(
-        transport,
-        &github_token,
-        enterprise_domain.as_deref(),
-    )?;
+    let credential = refresh_copilot_token(transport, &github_token, enterprise_domain.as_deref())?;
     let base_url = copilot_base_url(&credential.access, enterprise_domain.as_deref());
     let _ = enable_pending_models(transport, &credential.access, &base_url);
     Ok(credential)
@@ -462,8 +452,7 @@ fn is_claude_copilot(model: &str) -> bool {
         return false;
     }
     let mut chars = version.chars();
-    matches!(chars.next(), Some('4' | '5'))
-        && matches!(chars.next(), None | Some('.' | '-'))
+    matches!(chars.next(), Some('4' | '5')) && matches!(chars.next(), None | Some('.' | '-'))
 }
 
 /// Parse the authenticated account's Copilot `/models` catalog into the
@@ -532,27 +521,23 @@ pub fn parse_copilot_catalog(value: &Value, base_url: &str) -> Vec<ModelInfo> {
         {
             let values: Vec<&str> = efforts.iter().filter_map(Value::as_str).collect();
             if !values.is_empty() {
-                info.efforts = EffortSet::from_iter(values.into_iter());
+                info.efforts = EffortSet::from_values(values.into_iter());
             }
         }
         if info.efforts.values.is_empty() {
             match api {
                 Api::Messages => {
-                    info.efforts = EffortSet::from_iter(
+                    info.efforts = EffortSet::from_values(
                         ["minimal", "low", "medium", "high", "xhigh"].into_iter(),
                     );
                 }
                 Api::Responses => {
-                    info.efforts =
-                        EffortSet::from_iter(["low", "medium", "high"].into_iter());
+                    info.efforts = EffortSet::from_values(["low", "medium", "high"].into_iter());
                 }
                 Api::ChatCompletions => {}
             }
         }
-        let picker = entry
-            .get("model_picker_enabled")
-            .and_then(Value::as_bool)
-            == Some(true);
+        let picker = entry.get("model_picker_enabled").and_then(Value::as_bool) == Some(true);
         if picker {
             picker_models.push(info.clone());
         }
@@ -710,22 +695,17 @@ impl CopilotProvider {
             headers.insert("Accept".into(), "application/json".into());
             headers.insert("X-GitHub-Api-Version".into(), COPILOT_API_VERSION.into());
             let url = format!("{}/models", session.base_url.trim_end_matches('/'));
-            match self.transport.request(
-                "GET",
-                &url,
-                &headers,
-                None,
-                Some(Duration::from_secs(15)),
-            ) {
+            match self
+                .transport
+                .request("GET", &url, &headers, None, Some(Duration::from_secs(15)))
+            {
                 Ok(body) => {
                     let value: Value = serde_json::from_str(&body)
                         .map_err(|error| format!("invalid Copilot model catalog: {error}"))?;
                     return Ok(parse_copilot_catalog(&value, &session.base_url));
                 }
                 Err(error)
-                    if error.status == Some(401)
-                        && self.token.can_refresh()
-                        && attempt == 0 =>
+                    if error.status == Some(401) && self.token.can_refresh() && attempt == 0 =>
                 {
                     force_refresh = true;
                 }
@@ -735,12 +715,7 @@ impl CopilotProvider {
         Err("GitHub Copilot model listing failed after token refresh".into())
     }
 
-    fn stream_headers(
-        &self,
-        context: &Context,
-        token: &str,
-        api: Api,
-    ) -> BTreeMap<String, String> {
+    fn stream_headers(&self, context: &Context, token: &str, api: Api) -> BTreeMap<String, String> {
         let mut headers = base_copilot_headers(token);
         headers.insert("Accept".into(), "text/event-stream".into());
         if api == Api::Messages {
@@ -748,10 +723,7 @@ impl CopilotProvider {
         }
         if api == Api::Responses && !context.session_id.is_empty() {
             headers.insert("session-id".into(), context.session_id.to_string());
-            headers.insert(
-                "x-client-request-id".into(),
-                context.session_id.to_string(),
-            );
+            headers.insert("x-client-request-id".into(), context.session_id.to_string());
         }
         headers.insert(
             "X-Initiator".into(),
@@ -783,9 +755,7 @@ fn last_item_is_user(items: &[Item]) -> bool {
 fn context_has_images(context: &Context) -> bool {
     context.image_input
         && context.items.iter().any(|item| match item {
-            Item::User { images, .. } | Item::ToolResult { images, .. } => {
-                !images.is_empty()
-            }
+            Item::User { images, .. } | Item::ToolResult { images, .. } => !images.is_empty(),
             _ => false,
         })
 }
@@ -830,10 +800,9 @@ impl Provider for CopilotProvider {
         if let Some(info) = self
             .cached_models()
             .and_then(|models| models.into_iter().find(|info| info.id == model))
+            && !info.efforts.values.is_empty()
         {
-            if !info.efforts.values.is_empty() {
-                return info.efforts.values;
-            }
+            return info.efforts.values;
         }
         match copilot_model_api(model) {
             Api::Messages => ["minimal", "low", "medium", "high", "xhigh"]
@@ -855,10 +824,10 @@ impl Provider for CopilotProvider {
         let models = match self.list_models() {
             Ok(models) => models,
             Err(_) => {
-                if let Ok(mut guard) = self.models.lock() {
-                    if guard.is_none() {
-                        *guard = Some(Vec::new());
-                    }
+                if let Ok(mut guard) = self.models.lock()
+                    && guard.is_none()
+                {
+                    *guard = Some(Vec::new());
                 }
                 return None;
             }
@@ -919,19 +888,10 @@ impl Provider for CopilotProvider {
             }
             let headers = self.stream_headers(context, &session.token, api);
             let url = stream_url(&session.base_url, api);
-            match stream_request(
-                &self.transport,
-                &url,
-                &headers,
-                &body,
-                api,
-                observer,
-            )? {
+            match stream_request(&self.transport, &url, &headers, &body, api, observer)? {
                 WireOutcome::Completed => return Ok(()),
                 WireOutcome::Http(error)
-                    if error.status == Some(401)
-                        && self.token.can_refresh()
-                        && attempt == 0 =>
+                    if error.status == Some(401) && self.token.can_refresh() && attempt == 0 =>
                 {
                     force_refresh = true;
                 }
@@ -967,10 +927,7 @@ mod tests {
         assert_eq!(copilot_model_api("grok-code-fast-1"), Api::Responses);
         assert_eq!(copilot_model_api("oswe-v1"), Api::Responses);
         assert_eq!(copilot_model_api("mai-code-1"), Api::Responses);
-        assert_eq!(
-            copilot_model_api("claude-3.5-sonnet"),
-            Api::ChatCompletions
-        );
+        assert_eq!(copilot_model_api("claude-3.5-sonnet"), Api::ChatCompletions);
     }
 
     #[test]
@@ -1060,13 +1017,20 @@ mod tests {
         let ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
         assert_eq!(
             ids,
-            vec!["claude-sonnet-4.6", "gpt-5.3-codex", "gemini-3-flash-preview"]
+            vec![
+                "claude-sonnet-4.6",
+                "gpt-5.3-codex",
+                "gemini-3-flash-preview"
+            ]
         );
         let claude = &models[0];
         assert_eq!(claude.context_window, 1_000_000);
         assert_eq!(claude.max_output, 64_000);
         assert!(claude.image_input.permits());
-        assert_eq!(claude.efforts.values, vec!["minimal", "low", "medium", "high", "xhigh"]);
+        assert_eq!(
+            claude.efforts.values,
+            vec!["minimal", "low", "medium", "high", "xhigh"]
+        );
     }
 
     #[test]
@@ -1079,20 +1043,13 @@ mod tests {
                 "capabilities": {"supports": {"tool_calls": true}}
             }]
         });
-        assert_eq!(
-            parse_copilot_catalog(&value, DEFAULT_BASE_URL).len(),
-            1
-        );
+        assert_eq!(parse_copilot_catalog(&value, DEFAULT_BASE_URL).len(), 1);
         assert!(parse_copilot_catalog(&value, "https://copilot-api.company.ghe.com").is_empty());
     }
 
     #[test]
     fn request_headers_track_initiator_and_vision() {
-        let items = vec![
-            Item::user("hello"),
-            Item::Boundary,
-            Item::assistant("hi"),
-        ];
+        let items = vec![Item::user("hello"), Item::Boundary, Item::assistant("hi")];
         assert!(!last_item_is_user(&items));
         let image = ItemImage {
             mime: "image/png".into(),
@@ -1126,7 +1083,10 @@ mod tests {
     #[test]
     fn stream_urls_match_copilot_paths() {
         assert_eq!(
-            stream_url("https://api.individual.githubcopilot.com", Api::ChatCompletions),
+            stream_url(
+                "https://api.individual.githubcopilot.com",
+                Api::ChatCompletions
+            ),
             "https://api.individual.githubcopilot.com/chat/completions"
         );
         assert_eq!(

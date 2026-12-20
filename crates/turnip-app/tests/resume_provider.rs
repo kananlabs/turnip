@@ -149,10 +149,8 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Fixture {
-        let root = std::env::temp_dir().join(format!(
-            "turnip-resume-provider-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("turnip-resume-provider-{}", uuid::Uuid::new_v4()));
         let cwd = root.join("work");
         let config_home = root.join("config");
         let state_home = root.join("state");
@@ -262,13 +260,7 @@ impl Drop for Fixture {
 fn resume_restores_recorded_provider_and_model() {
     let fixture = Fixture::new();
     let session = fixture.session_path.to_string_lossy().into_owned();
-    let output = fixture.run(&[
-        "--resume",
-        &session,
-        "--no-session",
-        "-p",
-        "continue",
-    ]);
+    let output = fixture.run(&["--resume", &session, "--no-session", "-p", "continue"]);
     assert!(
         output.status.success(),
         "stderr: {}",
@@ -323,7 +315,10 @@ fn oneshot_sigint_interrupts_turn() {
     while fixture.alpha.chat_requests().is_empty() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));
     }
-    assert!(!fixture.alpha.chat_requests().is_empty(), "request never reached mock");
+    assert!(
+        !fixture.alpha.chat_requests().is_empty(),
+        "request never reached mock"
+    );
     unsafe {
         libc::kill(child.id() as i32, libc::SIGINT);
     }

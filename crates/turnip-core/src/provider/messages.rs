@@ -1,10 +1,10 @@
 //! Anthropic-compatible Messages dialect: request construction and
 //! stream-event translation.
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::{Context, StreamEvent, StreamUsage};
-use crate::item::{image_keep_plan, item_image_placeholder, Item, ItemImage, StreamResponse};
+use crate::item::{Item, ItemImage, StreamResponse, image_keep_plan, item_image_placeholder};
 
 /// Dialect settings resolved from the provider definition and configuration.
 #[derive(Debug, Clone)]
@@ -60,22 +60,18 @@ pub fn build_body(context: &Context, model: &str, dialect: &MessagesDialect) -> 
     body.insert("model".into(), json!(model));
     body.insert("stream".into(), json!(true));
     if let Some(system) = context.system_prompt {
-        body.insert(
-            "system".into(),
-            json!([{ "type": "text", "text": system }]),
-        );
+        body.insert("system".into(), json!([{ "type": "text", "text": system }]));
     }
 
     // Message runs: same-role items group into one message. Assistant runs may
     // hold thinking, text, and tool_use parts; user runs hold tool results,
     // text, and images.
     let mut runs: Vec<(bool, Vec<Value>)> = Vec::new(); // (is_assistant, parts)
-    let push_part = |runs: &mut Vec<(bool, Vec<Value>)>, assistant: bool, part: Value| {
-        match runs.last_mut() {
+    let push_part =
+        |runs: &mut Vec<(bool, Vec<Value>)>, assistant: bool, part: Value| match runs.last_mut() {
             Some((is_assistant, parts)) if *is_assistant == assistant => parts.push(part),
             _ => runs.push((assistant, vec![part])),
-        }
-    };
+        };
 
     let keep_plan = image_keep_plan(context.items, context.image_input);
     for (item_index, item) in context.items.iter().enumerate() {
@@ -128,9 +124,8 @@ pub fn build_body(context: &Context, model: &str, dialect: &MessagesDialect) -> 
                     if *keep {
                         content.push(image_block(image));
                     } else {
-                        content.push(
-                            json!({ "type": "text", "text": item_image_placeholder(image) }),
-                        );
+                        content
+                            .push(json!({ "type": "text", "text": item_image_placeholder(image) }));
                     }
                 }
                 push_part(
@@ -146,12 +141,16 @@ pub fn build_body(context: &Context, model: &str, dialect: &MessagesDialect) -> 
             Item::Reasoning { json, text, .. } => {
                 // Prefer the opaque signed block; fall back to plain text,
                 // which strict endpoints reject and therefore lose.
-                let (thinking, signature) = if let Some(block) =
-                    json.as_ref().and_then(|j| serde_json::from_str::<Value>(j).ok())
+                let (thinking, signature) = if let Some(block) = json
+                    .as_ref()
+                    .and_then(|j| serde_json::from_str::<Value>(j).ok())
                 {
                     (
                         thinking_member(&block),
-                        block.get("signature").and_then(Value::as_str).map(String::from),
+                        block
+                            .get("signature")
+                            .and_then(Value::as_str)
+                            .map(String::from),
                     )
                 } else {
                     (text.clone(), None)
@@ -183,15 +182,15 @@ pub fn build_body(context: &Context, model: &str, dialect: &MessagesDialect) -> 
     body.insert("messages".into(), Value::Array(messages));
 
     let mut max_tokens = dialect.max_tokens;
-    if let Some(effort) = context.effort {
-        if let Some(budget) = effort_budget(effort) {
-            body.insert(
-                "thinking".into(),
-                json!({ "type": "enabled", "budget_tokens": budget }),
-            );
-            // max_tokens must exceed the thinking budget.
-            max_tokens = max_tokens.max(budget + 4096);
-        }
+    if let Some(effort) = context.effort
+        && let Some(budget) = effort_budget(effort)
+    {
+        body.insert(
+            "thinking".into(),
+            json!({ "type": "enabled", "budget_tokens": budget }),
+        );
+        // max_tokens must exceed the thinking budget.
+        max_tokens = max_tokens.max(budget + 4096);
     }
     body.insert("max_tokens".into(), json!(max_tokens));
 
@@ -238,9 +237,8 @@ impl MessagesTranslator {
     /// Returns `true` when the stream is finished (message_stop or error).
     pub fn feed(&mut self, event: Option<&str>, data: &Value) -> (Vec<StreamEvent>, bool) {
         let mut events = Vec::new();
-        let name = event.unwrap_or_else(|| {
-            data.get("type").and_then(Value::as_str).unwrap_or_default()
-        });
+        let name =
+            event.unwrap_or_else(|| data.get("type").and_then(Value::as_str).unwrap_or_default());
         match name {
             "message_start" => {
                 let message = data.pointer("/message").cloned().unwrap_or_default();
@@ -263,9 +261,8 @@ impl MessagesTranslator {
                     .pointer("/usage/cache_read_input_tokens")
                     .and_then(Value::as_i64);
                 if let Some(id) = message.get("id").and_then(Value::as_str) {
-                    self.response
-                        .get_or_insert_with(StreamResponse::default)
-                        .id = Some(id.to_string());
+                    self.response.get_or_insert_with(StreamResponse::default).id =
+                        Some(id.to_string());
                 }
                 if let Some(model) = message.get("model").and_then(Value::as_str) {
                     self.response
@@ -275,10 +272,7 @@ impl MessagesTranslator {
             }
             "content_block_start" => {
                 let index = data.get("index").and_then(Value::as_u64).unwrap_or(0);
-                let block = data
-                    .pointer("/content_block")
-                    .cloned()
-                    .unwrap_or_default();
+                let block = data.pointer("/content_block").cloned().unwrap_or_default();
                 match block.get("type").and_then(Value::as_str) {
                     Some("tool_use") => {
                         let id = block
@@ -307,7 +301,11 @@ impl MessagesTranslator {
                 let delta = data.pointer("/delta").cloned().unwrap_or_default();
                 match delta.get("type").and_then(Value::as_str) {
                     Some("text_delta") => events.push(StreamEvent::TextDelta {
-                        text: delta.get("text").and_then(Value::as_str).unwrap_or_default().into(),
+                        text: delta
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .into(),
                     }),
                     Some("input_json_delta") => {
                         if let Some((_, Some(id))) = &self.open_block {
@@ -337,7 +335,10 @@ impl MessagesTranslator {
                     Some("signature_delta") => {
                         if let Some((_, signature)) = &mut self.thinking {
                             signature.push_str(
-                                delta.get("signature").and_then(Value::as_str).unwrap_or_default(),
+                                delta
+                                    .get("signature")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default(),
                             );
                         }
                     }
@@ -348,13 +349,13 @@ impl MessagesTranslator {
                 if let Some((_, tool_id)) = self.open_block.take() {
                     if let Some(id) = tool_id {
                         events.push(StreamEvent::ToolCallEnd { id });
-                    } else if let Some((thinking, signature)) = self.thinking.take() {
-                        if !thinking.is_empty() {
-                            events.push(StreamEvent::ReasoningItem {
-                                json: json!({ "thinking": thinking, "signature": signature })
-                                    .to_string(),
-                            });
-                        }
+                    } else if let Some((thinking, signature)) = self.thinking.take()
+                        && !thinking.is_empty()
+                    {
+                        events.push(StreamEvent::ReasoningItem {
+                            json: json!({ "thinking": thinking, "signature": signature })
+                                .to_string(),
+                        });
                     }
                 }
             }
@@ -485,7 +486,10 @@ mod tests {
         };
         let strict = build_body(&context, "m", &MessagesDialect::default());
         // The assistant run keeps only the text part: unsigned thinking dropped.
-        assert_eq!(strict["messages"][1]["content"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            strict["messages"][1]["content"].as_array().unwrap().len(),
+            1
+        );
         let lax = build_body(
             &context,
             "m",
@@ -520,11 +524,18 @@ mod tests {
         let (events, done) = translator.feed(Some("message_stop"), &json!({}));
         assert!(done);
         match &events[0] {
-            StreamEvent::Done { usage, stop_reason, response } => {
+            StreamEvent::Done {
+                usage,
+                stop_reason,
+                response,
+            } => {
                 assert_eq!(usage.input_tokens, Some(7));
                 assert_eq!(usage.output_tokens, Some(2));
                 assert_eq!(stop_reason.as_deref(), Some("end_turn"));
-                assert_eq!(response.as_ref().unwrap().model.as_deref(), Some("claude-x"));
+                assert_eq!(
+                    response.as_ref().unwrap().model.as_deref(),
+                    Some("claude-x")
+                );
             }
             other => panic!("unexpected {other:?}"),
         }

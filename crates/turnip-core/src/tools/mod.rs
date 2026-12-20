@@ -217,16 +217,8 @@ pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
                     false
                 }
             }
-            '?' => {
-                !text.is_empty()
-                    && text[0] != '/'
-                    && matches(rest, &text[1..])
-            }
-            literal => {
-                !text.is_empty()
-                    && text[0] == literal
-                    && matches(rest, &text[1..])
-            }
+            '?' => !text.is_empty() && text[0] != '/' && matches(rest, &text[1..]),
+            literal => !text.is_empty() && text[0] == literal && matches(rest, &text[1..]),
         }
     }
     let pattern: Vec<char> = pattern.chars().collect();
@@ -245,9 +237,7 @@ fn pattern_paths(env: &ToolEnv, value: &str) -> Vec<String> {
             } else {
                 env.cwd.join(path)
             };
-            normalize_path(&path)
-                .to_string_lossy()
-                .replace('\\', "/")
+            normalize_path(&path).to_string_lossy().replace('\\', "/")
         })
         .collect()
 }
@@ -272,17 +262,16 @@ fn canonical_target(path: &Path) -> PathBuf {
         if let Ok(canonical) = std::fs::canonicalize(path) {
             return canonical;
         }
-        if let Ok(metadata) = std::fs::symlink_metadata(path) {
-            if metadata.file_type().is_symlink() {
-                if let Ok(target) = std::fs::read_link(path) {
-                    let target = if target.is_absolute() {
-                        target
-                    } else {
-                        path.parent().unwrap_or(Path::new("")).join(target)
-                    };
-                    return resolve(&target, depth + 1);
-                }
-            }
+        if let Ok(metadata) = std::fs::symlink_metadata(path)
+            && metadata.file_type().is_symlink()
+            && let Ok(target) = std::fs::read_link(path)
+        {
+            let target = if target.is_absolute() {
+                target
+            } else {
+                path.parent().unwrap_or(Path::new("")).join(target)
+            };
+            return resolve(&target, depth + 1);
         }
         let mut missing = Vec::new();
         let mut probe = path.to_path_buf();
@@ -333,11 +322,7 @@ fn canonical_pattern(pattern: &str) -> String {
 }
 
 /// Enforce the configured `path.allow` / `path.deny` policy for a file tool.
-pub(crate) fn check_path(
-    env: &ToolEnv,
-    resolved: &Path,
-    display: &str,
-) -> Result<(), String> {
+pub(crate) fn check_path(env: &ToolEnv, resolved: &Path, display: &str) -> Result<(), String> {
     let normalized = normalize_path(resolved);
     let canonical = canonical_target(&normalized);
     let path = normalized.to_string_lossy().replace('\\', "/");
@@ -345,8 +330,10 @@ pub(crate) fn check_path(
     if let Some(allow) = env.config.str("path.allow") {
         let patterns = pattern_paths(env, &allow);
         if !patterns.is_empty() {
-            let canonical_patterns: Vec<String> =
-                patterns.iter().map(|pattern| canonical_pattern(pattern)).collect();
+            let canonical_patterns: Vec<String> = patterns
+                .iter()
+                .map(|pattern| canonical_pattern(pattern))
+                .collect();
             let allowed = patterns.iter().any(|pattern| path_matches(pattern, &path))
                 && canonical_patterns
                     .iter()
@@ -365,10 +352,11 @@ pub(crate) fn check_path(
                 .into_iter()
                 .find(|pattern| path_matches(pattern, path))
         };
-        let canonical_patterns: Vec<String> =
-            patterns.iter().map(|pattern| canonical_pattern(pattern)).collect();
-        if let Some(pattern) = check(patterns, &path)
-            .or_else(|| check(canonical_patterns, &target))
+        let canonical_patterns: Vec<String> = patterns
+            .iter()
+            .map(|pattern| canonical_pattern(pattern))
+            .collect();
+        if let Some(pattern) = check(patterns, &path).or_else(|| check(canonical_patterns, &target))
         {
             return Err(format!(
                 "denied: {display} matches path.deny pattern '{pattern}'"
@@ -391,16 +379,16 @@ pub(crate) fn shellexpand_home(env: &ToolEnv, path: &str) -> String {
             .to_string_lossy()
             .into_owned();
     }
-    if let Some(rest) = path.strip_prefix("~/") {
-        if let Some(home) = home_dir() {
-            return home.join(rest).to_string_lossy().into_owned();
-        }
+    if let Some(rest) = path.strip_prefix("~/")
+        && let Some(home) = home_dir()
+    {
+        return home.join(rest).to_string_lossy().into_owned();
     }
     path.to_string()
 }
 
 /// Display path relative to the tool cwd when inside it (compact tool lines).
-pub(crate) fn display_path(env: &ToolEnv, path: &PathBuf) -> String {
+pub(crate) fn display_path(env: &ToolEnv, path: &Path) -> String {
     if let Ok(relative) = path.strip_prefix(&env.cwd) {
         let relative = relative.to_string_lossy().into_owned();
         if !relative.is_empty() {
@@ -420,7 +408,7 @@ pub(crate) fn cap_output(env: &ToolEnv, output: &str) -> String {
     }
     let mut cut = crate::text::truncate_head_tail(bytes, cap);
     // Keep the string valid UTF-8.
-    while let Err(_) = std::str::from_utf8(&cut) {
+    while std::str::from_utf8(&cut).is_err() {
         cut.pop();
     }
     String::from_utf8(cut).expect("valid utf-8 after trimming")
@@ -443,10 +431,7 @@ mod tests {
 
     #[test]
     fn path_policy_allows_and_denies() {
-        let cwd = std::env::temp_dir().join(format!(
-            "turnip-test-policy-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let cwd = std::env::temp_dir().join(format!("turnip-test-policy-{}", uuid::Uuid::new_v4()));
         let mut config = Config::default();
         config.set_run("path.deny", Some("secret, **/*.pem"));
         let env = ToolEnv {
@@ -490,10 +475,7 @@ mod tests {
         symlink(&outside, cwd.join("linkdir")).unwrap();
 
         let mut config = Config::default();
-        config.set_run(
-            "path.allow",
-            Some(&format!("{}/**", cwd.to_string_lossy())),
-        );
+        config.set_run("path.allow", Some(&format!("{}/**", cwd.to_string_lossy())));
         let env = ToolEnv {
             cwd: cwd.clone(),
             config,

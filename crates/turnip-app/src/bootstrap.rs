@@ -4,11 +4,11 @@
 
 use std::path::PathBuf;
 
+use turnip_core::AgentSession;
 use turnip_core::config::{Config, Source, TriState};
 use turnip_core::provider::{self, Provider, ProviderDescriptor};
 use turnip_core::session::{self, SessionLoaded, SessionLog, SessionMeta};
 use turnip_core::tools::ToolRegistry;
-use turnip_core::AgentSession;
 
 /// Whether session recording is on for this run (`no_session` policy).
 pub fn recording_enabled(config: &Config, is_local: bool) -> bool {
@@ -104,17 +104,13 @@ impl App {
             let model = app.config.str("model");
             let requested_effort = app.config.str("effort");
             let resolved_effort = app.provider.as_ref().and_then(|provider| {
-                turnip_core::agent::resolve_effort(
-                    provider.as_ref(),
-                    &app.config,
-                    model.as_deref(),
-                )
+                turnip_core::agent::resolve_effort(provider.as_ref(), &app.config, model.as_deref())
             });
             if let Some(requested) = requested_effort.as_deref() {
                 match resolved_effort.as_deref() {
-                    Some(level) if level != requested => eprintln!(
-                        "warning: effort '{requested}' is not accepted; using '{level}'"
-                    ),
+                    Some(level) if level != requested => {
+                        eprintln!("warning: effort '{requested}' is not accepted; using '{level}'")
+                    }
                     None => eprintln!(
                         "warning: effort '{requested}' is not accepted by this provider/model"
                     ),
@@ -155,7 +151,8 @@ impl App {
             self.provider = provider::registry::build(&self.config, &descriptor, transport);
             return Ok(());
         }
-        if let Some((descriptor, built)) = provider::registry::autoselect(&self.config, &transport) {
+        if let Some((descriptor, built)) = provider::registry::autoselect(&self.config, &transport)
+        {
             if let Some(warning) =
                 provider::registry::bare_api_key_warning(&self.config, &descriptor)
             {
@@ -181,14 +178,13 @@ impl App {
             self.config.set_run("model", Some(&default));
             return;
         }
-        if provider.is_local() {
-            if let Ok(models) = provider.list_models() {
-                if let Some(first) = models.first() {
-                    // Discovered from transient server state; do not persist.
-                    self.config.set_run("model", Some(&first.id));
-                    self.model_discovered = true;
-                }
-            }
+        if provider.is_local()
+            && let Ok(models) = provider.list_models()
+            && let Some(first) = models.first()
+        {
+            // Discovered from transient server state; do not persist.
+            self.config.set_run("model", Some(&first.id));
+            self.model_discovered = true;
         }
     }
 
@@ -210,37 +206,32 @@ impl App {
             self.config.source("provider"),
             Some(Source::Run | Source::Env | Source::File)
         );
-        if !explicit_provider {
-            if let Some(recorded) = recorded_provider {
-                self.config.set_conversation("provider", Some(recorded));
-                let active = self
-                    .provider_descriptor
-                    .as_ref()
-                    .map(|descriptor| descriptor.id.as_str())
-                    .or_else(|| self.provider.as_ref().map(|provider| provider.id()));
-                if active != Some(recorded) {
-                    if let Some(descriptor) =
-                        provider::registry::find(&self.config, recorded)
+        if !explicit_provider && let Some(recorded) = recorded_provider {
+            self.config.set_conversation("provider", Some(recorded));
+            let active = self
+                .provider_descriptor
+                .as_ref()
+                .map(|descriptor| descriptor.id.as_str())
+                .or_else(|| self.provider.as_ref().map(|provider| provider.id()));
+            if active != Some(recorded) {
+                if let Some(descriptor) = provider::registry::find(&self.config, recorded) {
+                    let transport = provider::registry::transport_from_config(&self.config);
+                    if let Some(built) =
+                        provider::registry::build(&self.config, &descriptor, transport)
                     {
-                        let transport =
-                            provider::registry::transport_from_config(&self.config);
-                        if let Some(built) =
-                            provider::registry::build(&self.config, &descriptor, transport)
-                        {
-                            self.provider_descriptor = Some(descriptor);
-                            self.provider = Some(built);
-                        } else {
-                            eprintln!(
-                                "warning: cannot build recorded provider '{recorded}'; \
-                                 keeping current provider"
-                            );
-                        }
+                        self.provider_descriptor = Some(descriptor);
+                        self.provider = Some(built);
                     } else {
                         eprintln!(
-                            "warning: recorded provider '{recorded}' is not configured; \
-                             keeping current provider"
+                            "warning: cannot build recorded provider '{recorded}'; \
+                                 keeping current provider"
                         );
                     }
+                } else {
+                    eprintln!(
+                        "warning: recorded provider '{recorded}' is not configured; \
+                             keeping current provider"
+                    );
                 }
             }
         }
@@ -249,20 +240,19 @@ impl App {
             .as_ref()
             .map(|descriptor| descriptor.id.as_str())
             .or_else(|| self.provider.as_ref().map(|provider| provider.id()));
-        let provider_matches_recorded = recorded_provider.is_none_or(|recorded| {
-            active_provider == Some(recorded)
-        });
+        let provider_matches_recorded =
+            recorded_provider.is_none_or(|recorded| active_provider == Some(recorded));
         if provider_matches_recorded {
             // Only a run override (CLI flag) beats the resumed selection.
-            if self.config.source("model") != Some(Source::Run) {
-                if let Some(model) = meta.model.as_deref().filter(|model| !model.is_empty()) {
-                    self.config.set_conversation("model", Some(model));
-                }
+            if self.config.source("model") != Some(Source::Run)
+                && let Some(model) = meta.model.as_deref().filter(|model| !model.is_empty())
+            {
+                self.config.set_conversation("model", Some(model));
             }
-            if self.config.source("effort") != Some(Source::Run) {
-                if let Some(effort) = meta.effort.as_deref().filter(|effort| !effort.is_empty()) {
-                    self.config.set_conversation("effort", Some(effort));
-                }
+            if self.config.source("effort") != Some(Source::Run)
+                && let Some(effort) = meta.effort.as_deref().filter(|effort| !effort.is_empty())
+            {
+                self.config.set_conversation("effort", Some(effort));
             }
         }
         self.meta = Some(meta.clone());
@@ -296,28 +286,21 @@ impl App {
 
     /// Build the agent session against `provider`, advertising `tools`.
     pub fn build_session(&self, provider: &dyn Provider, tools: &ToolRegistry) -> AgentSession {
-        let mut session = AgentSession::new(
-            provider,
-            &self.config,
-            tools.defs(),
-            self.raw,
-            &self.cwd,
-        );
+        let mut session =
+            AgentSession::new(provider, &self.config, tools.defs(), self.raw, &self.cwd);
         if let Some(loaded) = &self.loaded {
             session.items = loaded.items.clone();
             session.retired = loaded.retired.clone();
             session.worked_ms = loaded.worked_ms;
             session.last_user_turn_ms = loaded.last_user_turn_ms;
-            if let Some(meta) = &self.meta {
-                if !meta.id.is_empty() {
-                    session.session_id = meta.id.clone();
-                }
+            if let Some(meta) = &self.meta
+                && !meta.id.is_empty()
+            {
+                session.session_id = meta.id.clone();
             }
         }
         session
     }
-
-
 
     /// The newest session for the cwd, if any (used by --continue).
     pub fn newest_session(&self) -> Option<PathBuf> {
@@ -329,21 +312,37 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use turnip_core::CoreError;
     use turnip_core::item::{Item, StreamUsage};
     use turnip_core::provider::{Context, StreamEvent, StreamObserver};
-    use turnip_core::CoreError;
 
     struct DoneProvider;
 
     impl Provider for DoneProvider {
-        fn id(&self) -> &str { "test" }
-        fn display_name(&self) -> &str { "Test" }
-        fn default_model(&self) -> Option<String> { Some("m".into()) }
-        fn model_label(&self, model: &str) -> String { model.to_string() }
-        fn default_effort(&self) -> Option<String> { None }
-        fn list_efforts(&self, _model: &str) -> Vec<String> { Vec::new() }
-        fn model_info(&self, _model: &str) -> Option<turnip_core::model::ModelInfo> { None }
-        fn is_local(&self) -> bool { false }
+        fn id(&self) -> &str {
+            "test"
+        }
+        fn display_name(&self) -> &str {
+            "Test"
+        }
+        fn default_model(&self) -> Option<String> {
+            Some("m".into())
+        }
+        fn model_label(&self, model: &str) -> String {
+            model.to_string()
+        }
+        fn default_effort(&self) -> Option<String> {
+            None
+        }
+        fn list_efforts(&self, _model: &str) -> Vec<String> {
+            Vec::new()
+        }
+        fn model_info(&self, _model: &str) -> Option<turnip_core::model::ModelInfo> {
+            None
+        }
+        fn is_local(&self) -> bool {
+            false
+        }
         fn list_models(&self) -> Result<Vec<turnip_core::model::ModelInfo>, String> {
             Ok(Vec::new())
         }
@@ -369,10 +368,7 @@ mod tests {
 
     #[test]
     fn no_session_resume_leaves_source_unchanged() {
-        let dir = std::env::temp_dir().join(format!(
-            "turnip-no-session-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir = std::env::temp_dir().join(format!("turnip-no-session-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let source = dir.join("session.jsonl");
         let meta = SessionMeta {

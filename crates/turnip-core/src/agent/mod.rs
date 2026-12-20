@@ -7,14 +7,14 @@ pub mod env;
 pub mod r#loop;
 pub mod turn;
 
-pub use r#loop::{run_user_turn, PendingCallView, TurnHooks, TurnOutcome};
+pub use r#loop::{PendingCallView, TurnHooks, TurnOutcome, run_user_turn};
 
 use std::path::Path;
 
 use crate::config::Config;
 use crate::item::{
-    items_context_floor, items_user_turn_count, items_user_turn_cut_from, Item, ItemOrigin,
-    StreamResponse, StreamUsage, TurnProvenance, TurnUsage,
+    Item, ItemOrigin, StreamResponse, StreamUsage, TurnProvenance, TurnUsage, items_context_floor,
+    items_user_turn_count, items_user_turn_cut_from,
 };
 use crate::provider::{Context, Provider, ToolDef};
 
@@ -97,10 +97,7 @@ impl AgentSession {
         let switched = self.provider_id != provider.id();
         self.provider_id = provider.id().to_string();
         self.provider_label = provider.display_name().to_string();
-        if switched {
-            self.model = provider.default_model();
-            self.effort = resolve_effort(provider, config, self.model.as_deref());
-        } else if self.model.is_none() {
+        if switched || self.model.is_none() {
             self.model = provider.default_model();
             self.effort = resolve_effort(provider, config, self.model.as_deref());
         }
@@ -188,10 +185,10 @@ impl AgentSession {
             ..Default::default()
         };
         if let Some(response) = response {
-            if let Some(served) = &response.model {
-                if Some(served.as_str()) != self.model.as_deref() {
-                    provenance.served_model = Some(served.clone());
-                }
+            if let Some(served) = &response.model
+                && Some(served.as_str()) != self.model.as_deref()
+            {
+                provenance.served_model = Some(served.clone());
             }
             if let Some(route) = &response.route {
                 provenance.route = Some(route.clone());
@@ -243,7 +240,10 @@ impl AgentSession {
             return ResumeTail::Empty;
         };
         match last_content {
-            Item::User { origin: ItemOrigin::None, .. } => ResumeTail::User,
+            Item::User {
+                origin: ItemOrigin::None,
+                ..
+            } => ResumeTail::User,
             Item::User { .. } => ResumeTail::Clean,
             Item::ToolResult { origin, .. } | Item::Assistant { origin, .. } => {
                 if *origin == ItemOrigin::Interrupted {
@@ -347,16 +347,14 @@ pub fn resolve_effort(
     model: Option<&str>,
 ) -> Option<String> {
     let requested = config.str("effort");
-    let accepted = model
-        .map(|m| provider.list_efforts(m))
-        .unwrap_or_default();
+    let accepted = model.map(|m| provider.list_efforts(m)).unwrap_or_default();
     match requested {
         Some(requested) => {
             if accepted.is_empty() {
                 None
             } else {
                 let set =
-                    crate::effort::EffortSet::from_iter(accepted.iter().map(String::as_str));
+                    crate::effort::EffortSet::from_values(accepted.iter().map(String::as_str));
                 set.clamp(&requested).map(String::from)
             }
         }
@@ -396,10 +394,13 @@ mod tests {
         session.add_turn_usage(&StreamUsage::empty(), 10, None, ItemOrigin::None);
         assert_eq!(session.resume_tail(), ResumeTail::Marked);
         session.add_continuation();
-        assert!(matches!(session.items.last(), Some(Item::User {
-            origin: ItemOrigin::Continuation,
-            ..
-        })));
+        assert!(matches!(
+            session.items.last(),
+            Some(Item::User {
+                origin: ItemOrigin::Continuation,
+                ..
+            })
+        ));
     }
 
     #[test]

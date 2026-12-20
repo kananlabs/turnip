@@ -129,9 +129,7 @@ fn main() -> std::process::ExitCode {
         match app.newest_session() {
             Some(path) => Some(path),
             None => {
-                eprintln!(
-                    "turnip: no recorded sessions for this directory; starting a fresh one"
-                );
+                eprintln!("turnip: no recorded sessions for this directory; starting a fresh one");
                 None
             }
         }
@@ -200,9 +198,7 @@ fn main() -> std::process::ExitCode {
 /// `turnip login`: authenticate a subscription provider.
 fn login(provider: &str, enterprise: Option<&str>) -> std::process::ExitCode {
     if provider != "github-copilot" {
-        eprintln!(
-            "turnip: unknown login provider '{provider}' (supported: github-copilot)"
-        );
+        eprintln!("turnip: unknown login provider '{provider}' (supported: github-copilot)");
         return std::process::ExitCode::from(1);
     }
     let config = turnip_core::Config::load();
@@ -252,9 +248,7 @@ fn login(provider: &str, enterprise: Option<&str>) -> std::process::ExitCode {
 /// `turnip logout`: remove a saved subscription credential.
 fn logout(provider: &str) -> std::process::ExitCode {
     if provider != "github-copilot" {
-        eprintln!(
-            "turnip: unknown logout provider '{provider}' (supported: github-copilot)"
-        );
+        eprintln!("turnip: unknown logout provider '{provider}' (supported: github-copilot)");
         return std::process::ExitCode::from(1);
     }
     let path = turnip_core::auth::credential_path();

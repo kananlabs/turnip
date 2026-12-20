@@ -408,11 +408,7 @@ pub fn validate_setting(key: &str, value: &str) -> Result<()> {
             "unknown setting '{key}' — /config lists the valid keys"
         )));
     };
-    let invalid = || {
-        CoreError::message(format!(
-            "'{value}' is not a valid value for '{key}'"
-        ))
-    };
+    let invalid = || CoreError::message(format!("'{value}' is not a valid value for '{key}'"));
     match setting.kind {
         Kind::String => {}
         Kind::Int => {
@@ -483,7 +479,10 @@ fn parse_count_checked(input: &str, scale: u64) -> Option<u64> {
     } else {
         (lower.as_str(), 1)
     };
-    number.parse::<u64>().ok().map(|n| n.saturating_mul(multiplier))
+    number
+        .parse::<u64>()
+        .ok()
+        .map(|n| n.saturating_mul(multiplier))
 }
 
 /// Parse a non-negative duration with an optional ms/s/m/h suffix and return
@@ -580,8 +579,12 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        let file_path = config_dir().unwrap_or_else(|| PathBuf::from(".")).join("config.json");
-        let state_path = state_dir().unwrap_or_else(|| PathBuf::from(".")).join("state.json");
+        let file_path = config_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("config.json");
+        let state_path = state_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("state.json");
         Config {
             run: BTreeMap::new(),
             conversation: BTreeMap::new(),
@@ -632,34 +635,32 @@ impl Config {
         let keep_empty = setting.is_some_and(|s| s.keep_empty);
         let meaningful = |value: &str| !value.is_empty() || keep_empty;
 
-        if include_run {
-            if let Some(value) = self.run.get(key) {
-                if meaningful(value) {
-                    return Some((value.clone(), Source::Run));
-                }
-            }
+        if include_run
+            && let Some(value) = self.run.get(key)
+            && meaningful(value)
+        {
+            return Some((value.clone(), Source::Run));
         }
-        if let Some(value) = self.conversation.get(key) {
-            if meaningful(value) {
-                return Some((value.clone(), Source::Conversation));
-            }
+        if let Some(value) = self.conversation.get(key)
+            && meaningful(value)
+        {
+            return Some((value.clone(), Source::Conversation));
         }
-        if let Some(env) = setting.map(|s| s.env) {
-            if let Ok(value) = std::env::var(env) {
-                if meaningful(&value) {
-                    return Some((value, Source::Env));
-                }
-            }
+        if let Some(env) = setting.map(|s| s.env)
+            && let Ok(value) = std::env::var(env)
+            && meaningful(&value)
+        {
+            return Some((value, Source::Env));
         }
-        if let Some(value) = lookup_nested(&self.state, key).and_then(scalar_string) {
-            if meaningful(&value) {
-                return Some((value, Source::State));
-            }
+        if let Some(value) = lookup_nested(&self.state, key).and_then(scalar_string)
+            && meaningful(&value)
+        {
+            return Some((value, Source::State));
         }
-        if let Some(value) = lookup_nested(&self.file, key).and_then(scalar_string) {
-            if meaningful(&value) {
-                return Some((value, Source::File));
-            }
+        if let Some(value) = lookup_nested(&self.file, key).and_then(scalar_string)
+            && meaningful(&value)
+        {
+            return Some((value, Source::File));
         }
         if let Some(default) = setting.and_then(|s| s.default) {
             return Some((default.to_string(), Source::Default));
@@ -690,7 +691,9 @@ impl Config {
     }
 
     pub fn bool_or(&self, key: &str, default: bool) -> bool {
-        self.str(key).and_then(|v| parse_bool(&v)).unwrap_or(default)
+        self.str(key)
+            .and_then(|v| parse_bool(&v))
+            .unwrap_or(default)
     }
 
     pub fn tristate_or(&self, key: &str) -> Option<TriState> {
@@ -713,10 +716,7 @@ impl Config {
     }
 
     pub fn size_or(&self, key: &str, default: u64) -> u64 {
-        let parsed = self
-            .str(key)
-            .map(|v| parse_size(&v))
-            .unwrap_or(0);
+        let parsed = self.str(key).map(|v| parse_size(&v)).unwrap_or(0);
         if parsed > 0 { parsed } else { default }
     }
 
@@ -844,7 +844,10 @@ fn set_nested(map: &mut Map<String, Value>, key: &str, value: Option<&str>) {
     // Prune objects the removal left empty, so a cleared subtree disappears.
     while let Some(last) = segments.pop() {
         let removed = if segments.is_empty() {
-            let empty = map.get(last).and_then(|v| v.as_object()).is_some_and(Map::is_empty);
+            let empty = map
+                .get(last)
+                .and_then(|v| v.as_object())
+                .is_some_and(Map::is_empty);
             if empty {
                 map.remove(last);
             }
@@ -897,7 +900,8 @@ fn read_json_object(path: &Path) -> std::result::Result<Map<String, Value>, Stri
 /// Best-effort atomic write: temp file in the same directory, then rename
 /// (replacing the destination first on Windows, where rename refuses to).
 fn write_json(path: &Path, value: &Value) -> Result<()> {
-    let body = serde_json::to_string_pretty(value).map_err(|e| CoreError::Message(e.to_string()))?;
+    let body =
+        serde_json::to_string_pretty(value).map_err(|e| CoreError::Message(e.to_string()))?;
     if let Some(parent) = path.parent() {
         crate::private::ensure_private_dir(parent)?;
     }
@@ -943,7 +947,7 @@ mod tests {
 
     #[test]
     fn tristate_parsing_keeps_auto_distinct() {
-        use crate::config::{parse_tristate, TriState};
+        use crate::config::{TriState, parse_tristate};
         assert_eq!(parse_tristate("auto"), Some(TriState::Auto));
         assert_eq!(parse_tristate("on"), Some(TriState::On));
         assert_eq!(parse_tristate("off"), Some(TriState::Off));
@@ -998,13 +1002,12 @@ mod tests {
 
     #[test]
     fn persist_selection_overwrites_cleared_values() {
-        let dir = std::env::temp_dir().join(format!(
-            "turnip-config-test-{}",
-            uuid::Uuid::new_v4()
-        ));
-        let mut config = Config::default();
-        config.file_path = dir.join("config.json");
-        config.state_path = dir.join("state.json");
+        let dir = std::env::temp_dir().join(format!("turnip-config-test-{}", uuid::Uuid::new_v4()));
+        let mut config = Config {
+            file_path: dir.join("config.json"),
+            state_path: dir.join("state.json"),
+            ..Config::default()
+        };
         config
             .persist_selection("openai", Some("gpt-5"), Some("high"))
             .unwrap();

@@ -10,7 +10,7 @@ use super::http::{HttpProvider, MetadataApi, ResolvedEndpoint};
 use super::messages::MessagesDialect;
 use super::{Api, Provider, ProviderDescriptor};
 use crate::auth;
-use crate::config::{parse_bool, Config};
+use crate::config::{Config, parse_bool};
 use crate::transport::HttpTransport;
 
 /// One shipped provider definition: default field values overridable by a
@@ -74,38 +74,80 @@ const fn def(
 pub static DEFS: &[DefSpec] = &[
     DefSpec {
         efforts: &["low", "medium", "high"],
-        ..def("openai", "OpenAI", Api::Responses, Some("https://api.openai.com/v1"), Some("OPENAI_API_KEY"))
+        ..def(
+            "openai",
+            "OpenAI",
+            Api::Responses,
+            Some("https://api.openai.com/v1"),
+            Some("OPENAI_API_KEY"),
+        )
     },
     DefSpec {
         api: Api::Messages,
         efforts: &["minimal", "low", "medium", "high", "xhigh"],
         metadata_api: MetadataApi::Anthropic,
-        ..def("anthropic", "Anthropic", Api::Messages, Some("https://api.anthropic.com/v1"), Some("ANTHROPIC_API_KEY"))
+        ..def(
+            "anthropic",
+            "Anthropic",
+            Api::Messages,
+            Some("https://api.anthropic.com/v1"),
+            Some("ANTHROPIC_API_KEY"),
+        )
     },
     DefSpec {
         oauth: true,
         base_url: Some("https://api.individual.githubcopilot.com"),
-        ..def("github-copilot", "GitHub Copilot", Api::ChatCompletions, Some("https://api.individual.githubcopilot.com"), Some("COPILOT_GITHUB_TOKEN"))
+        ..def(
+            "github-copilot",
+            "GitHub Copilot",
+            Api::ChatCompletions,
+            Some("https://api.individual.githubcopilot.com"),
+            Some("COPILOT_GITHUB_TOKEN"),
+        )
     },
     DefSpec {
         extra_headers: Some(
             r#"{"X-Title": "turnip", "HTTP-Referer": "https://github.com/kananlabs/turnip"}"#,
         ),
         efforts: &["minimal", "low", "medium", "high", "xhigh", "max"],
-        ..def("openrouter", "OpenRouter", Api::ChatCompletions, Some("https://openrouter.ai/api/v1"), Some("OPENROUTER_API_KEY"))
+        ..def(
+            "openrouter",
+            "OpenRouter",
+            Api::ChatCompletions,
+            Some("https://openrouter.ai/api/v1"),
+            Some("OPENROUTER_API_KEY"),
+        )
     },
     DefSpec {
         extra_headers: Some(r#"{"x-opencode-client": "turnip"}"#),
-        ..def("opencode-zen", "OpenCode Zen", Api::ChatCompletions, Some("https://opencode.ai/zen/v1"), Some("OPENCODE_API_KEY"))
+        ..def(
+            "opencode-zen",
+            "OpenCode Zen",
+            Api::ChatCompletions,
+            Some("https://opencode.ai/zen/v1"),
+            Some("OPENCODE_API_KEY"),
+        )
     },
     DefSpec {
         extra_headers: Some(r#"{"x-opencode-client": "turnip"}"#),
-        ..def("opencode-go", "OpenCode Go", Api::ChatCompletions, Some("https://opencode.ai/zen/go/v1"), Some("OPENCODE_API_KEY"))
+        ..def(
+            "opencode-go",
+            "OpenCode Go",
+            Api::ChatCompletions,
+            Some("https://opencode.ai/zen/go/v1"),
+            Some("OPENCODE_API_KEY"),
+        )
     },
     DefSpec {
         reasoning_roundtrip: Some("reasoning_content"),
         reasoning_required: true,
-        ..def("deepseek", "DeepSeek", Api::ChatCompletions, Some("https://api.deepseek.com"), Some("DEEPSEEK_API_KEY"))
+        ..def(
+            "deepseek",
+            "DeepSeek",
+            Api::ChatCompletions,
+            Some("https://api.deepseek.com"),
+            Some("DEEPSEEK_API_KEY"),
+        )
     },
     DefSpec {
         display_name: "llama.cpp",
@@ -129,13 +171,25 @@ pub static DEFS: &[DefSpec] = &[
     DefSpec {
         api: Api::ChatCompletions,
         unconfigured_reason: Some("TURNIP_OPENAI_BASE_URL not set"),
-        ..def("openai-compatible", "OpenAI-compatible", Api::ChatCompletions, None, Some("OPENAI_API_KEY"))
+        ..def(
+            "openai-compatible",
+            "OpenAI-compatible",
+            Api::ChatCompletions,
+            None,
+            Some("OPENAI_API_KEY"),
+        )
     },
     DefSpec {
         api: Api::Messages,
         strict_signatures: false,
         unconfigured_reason: Some("TURNIP_ANTHROPIC_BASE_URL not set"),
-        ..def("anthropic-compatible", "Anthropic-compatible", Api::Messages, None, Some("TURNIP_ANTHROPIC_API_KEY"))
+        ..def(
+            "anthropic-compatible",
+            "Anthropic-compatible",
+            Api::Messages,
+            None,
+            Some("TURNIP_ANTHROPIC_API_KEY"),
+        )
     },
 ];
 
@@ -244,7 +298,11 @@ pub fn find(config: &Config, id: &str) -> Option<ProviderDescriptor> {
 
 /// Build a usable provider for `descriptor`, or None when configuration is
 /// insufficient (no base URL).
-pub fn build(config: &Config, descriptor: &ProviderDescriptor, transport: HttpTransport) -> Option<Box<dyn Provider>> {
+pub fn build(
+    config: &Config,
+    descriptor: &ProviderDescriptor,
+    transport: HttpTransport,
+) -> Option<Box<dyn Provider>> {
     let id = &descriptor.id;
     let spec = find_shipped(id);
     let base_url = descriptor.base_url.clone()?;
@@ -276,16 +334,13 @@ pub fn build(config: &Config, descriptor: &ProviderDescriptor, transport: HttpTr
             id: id.clone(),
             display_name: descriptor.display_name.clone(),
             base_url_override: provider_leaf(config, id, "base_url"),
-            extra_headers: provider_leaf(config, id, "extra_headers").or_else(|| {
-                spec.and_then(|s| s.extra_headers).map(String::from)
-            }),
-            extra_body: provider_leaf(config, id, "extra_body").or_else(|| {
-                spec.and_then(|s| s.extra_body).map(String::from)
-            }),
+            extra_headers: provider_leaf(config, id, "extra_headers")
+                .or_else(|| spec.and_then(|s| s.extra_headers).map(String::from)),
+            extra_body: provider_leaf(config, id, "extra_body")
+                .or_else(|| spec.and_then(|s| s.extra_body).map(String::from)),
             max_tokens,
-            default_model: provider_leaf(config, id, "model").or_else(|| {
-                spec.and_then(|s| s.default_model.map(String::from))
-            }),
+            default_model: provider_leaf(config, id, "model")
+                .or_else(|| spec.and_then(|s| s.default_model.map(String::from))),
         };
         return Some(Box::new(CopilotProvider::new(transport, token, options)));
     }
@@ -297,23 +352,17 @@ pub fn build(config: &Config, descriptor: &ProviderDescriptor, transport: HttpTr
         base_url,
         api_key,
         local: descriptor.local,
-        default_model: provider_leaf(config, id, "model").or_else(|| {
-            spec.and_then(|s| s.default_model.map(String::from))
-        }),
+        default_model: provider_leaf(config, id, "model")
+            .or_else(|| spec.and_then(|s| s.default_model.map(String::from))),
         efforts,
         chat: ChatDialect {
             reasoning_roundtrip: spec
                 .and_then(|s| s.reasoning_roundtrip)
                 .map(String::from)
                 .or_else(|| provider_leaf(config, id, "reasoning_roundtrip")),
-            send_stream_options: spec
-                .map(|s| s.send_stream_options)
-                .unwrap_or(true),
-            reasoning_required: spec
-                .map(|s| s.reasoning_required)
-                .unwrap_or(false)
-                || provider_leaf(config, id, "reasoning_required")
-                    .is_some_and(|v| v == "on"),
+            send_stream_options: spec.map(|s| s.send_stream_options).unwrap_or(true),
+            reasoning_required: spec.map(|s| s.reasoning_required).unwrap_or(false)
+                || provider_leaf(config, id, "reasoning_required").is_some_and(|v| v == "on"),
         },
         messages: MessagesDialect {
             max_tokens,
@@ -322,9 +371,8 @@ pub fn build(config: &Config, descriptor: &ProviderDescriptor, transport: HttpTr
                 .and_then(parse_bool)
                 .unwrap_or_else(|| spec.map(|s| s.strict_signatures).unwrap_or(true)),
         },
-        extra_headers: provider_leaf(config, id, "extra_headers").or_else(|| {
-            spec.and_then(|s| s.extra_headers).map(String::from)
-        }),
+        extra_headers: provider_leaf(config, id, "extra_headers")
+            .or_else(|| spec.and_then(|s| s.extra_headers).map(String::from)),
         extra_body: provider_leaf(config, id, "extra_body")
             .or_else(|| spec.and_then(|s| s.extra_body).map(String::from)),
         metadata_api: match provider_leaf(config, id, "metadata_api").as_deref() {
@@ -344,10 +392,10 @@ pub fn build(config: &Config, descriptor: &ProviderDescriptor, transport: HttpTr
 /// as the portable fallback.
 fn api_key_from_env(bare: &str) -> Option<String> {
     for name in [format!("TURNIP_{bare}"), bare.to_string()] {
-        if let Ok(value) = std::env::var(&name) {
-            if !value.is_empty() {
-                return Some(value);
-            }
+        if let Ok(value) = std::env::var(&name)
+            && !value.is_empty()
+        {
+            return Some(value);
         }
     }
     None
@@ -408,10 +456,10 @@ pub fn availability(
     if descriptor.local {
         let url = format!("{base_url}/models");
         let mut headers = std::collections::BTreeMap::new();
-        if let Some(env) = &descriptor.api_key_env {
-            if let Some(key) = api_key_from_env(env) {
-                headers.insert("Authorization".into(), format!("Bearer {key}"));
-            }
+        if let Some(env) = &descriptor.api_key_env
+            && let Some(key) = api_key_from_env(env)
+        {
+            headers.insert("Authorization".into(), format!("Bearer {key}"));
         }
         let probe = transport.request("GET", &url, &headers, None, Some(Duration::from_secs(2)));
         if probe.is_err() {
@@ -447,10 +495,10 @@ pub fn autoselect(
     transport: &HttpTransport,
 ) -> Option<(ProviderDescriptor, Box<dyn Provider>)> {
     for descriptor in descriptors(config) {
-        if availability(config, &descriptor, transport).is_ok() {
-            if let Some(provider) = build(config, &descriptor, transport.clone()) {
-                return Some((descriptor, provider));
-            }
+        if availability(config, &descriptor, transport).is_ok()
+            && let Some(provider) = build(config, &descriptor, transport.clone())
+        {
+            return Some((descriptor, provider));
         }
     }
     None
@@ -463,11 +511,7 @@ pub fn transport_from_config(config: &Config) -> HttpTransport {
         retry_base_ms: config.duration_ms_or("http.retry_base", 1000).max(0) as u64,
         idle_timeout_ms: config.duration_ms_or("http.idle_timeout", 600_000).max(0) as u64,
     })
-    .with_transcript(
-        config
-            .str("transcript")
-            .map(std::path::PathBuf::from),
-    )
+    .with_transcript(config.str("transcript").map(std::path::PathBuf::from))
 }
 
 #[cfg(test)]
@@ -492,4 +536,3 @@ mod tests {
         );
     }
 }
-

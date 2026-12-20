@@ -225,22 +225,18 @@ fn render_inline(text: &str) -> String {
             }
             '[' => {
                 // [label](url) renders as label (url) until true links exist.
-                if let Some(close) = chars[index + 1..].iter().position(|c| *c == ']') {
-                    if chars.get(index + close + 2) == Some(&'(') {
-                        if let Some(paren) =
-                            chars[index + close + 3..].iter().position(|c| *c == ')')
-                        {
-                            let label: String =
-                                chars[index + 1..index + 1 + close].iter().collect();
-                            let url: String = chars[index + close + 3..index + close + 3 + paren]
-                                .iter()
-                                .collect();
-                            let rendered = format!("{label} ({url})");
-                            out.push_str(&rendered);
-                            index += close + paren + 4;
-                            continue;
-                        }
-                    }
+                if let Some(close) = chars[index + 1..].iter().position(|c| *c == ']')
+                    && chars.get(index + close + 2) == Some(&'(')
+                    && let Some(paren) = chars[index + close + 3..].iter().position(|c| *c == ')')
+                {
+                    let label: String = chars[index + 1..index + 1 + close].iter().collect();
+                    let url: String = chars[index + close + 3..index + close + 3 + paren]
+                        .iter()
+                        .collect();
+                    let rendered = format!("{label} ({url})");
+                    out.push_str(&rendered);
+                    index += close + paren + 4;
+                    continue;
                 }
                 out.push(ch);
             }
@@ -278,7 +274,8 @@ mod tests {
 
     #[test]
     fn renders_structure() {
-        let text = "# Title\n\nplain *bold* text\n\n- item one\n- item two\n\n1. first\n2. second\n";
+        let text =
+            "# Title\n\nplain *bold* text\n\n- item one\n- item two\n\n1. first\n2. second\n";
         let lines = render(text, 60);
         assert_eq!(lines[0].text, "Title");
         assert!(lines[0].style.bold && lines[0].style.accent);
@@ -309,7 +306,11 @@ mod tests {
                 "│ beta"
             ]
         );
-        assert!(lines[..2].iter().all(|line| line.style.bold && line.style.accent));
+        assert!(
+            lines[..2]
+                .iter()
+                .all(|line| line.style.bold && line.style.accent)
+        );
         assert!(lines[8..].iter().all(|line| line.style.dim));
     }
 
@@ -366,9 +367,9 @@ mod tests {
         assert!(joined.iter().any(|l| l.starts_with("┌─ rust")));
         // Contents are flush left and keep their indentation, so they
         // copy straight out of the terminal.
-        assert!(joined.iter().any(|l| *l == "fn main() {"));
-        assert!(joined.iter().any(|l| *l == "    println!(\"hi\");"));
-        assert!(joined.iter().any(|l| *l == "}"));
+        assert!(joined.contains(&"fn main() {"));
+        assert!(joined.contains(&"    println!(\"hi\");"));
+        assert!(joined.contains(&"}"));
         assert!(joined.iter().any(|l| l.starts_with("└")));
         assert_eq!(*joined.last().unwrap(), "after");
     }

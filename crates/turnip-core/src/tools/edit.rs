@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-use super::{display_path, resolve_path, Tool, ToolEnv, ToolIo};
+use super::{Tool, ToolEnv, ToolIo, display_path, resolve_path};
 use crate::provider::{ToolDef, ToolParam};
 use crate::text;
 
@@ -81,9 +81,7 @@ impl Tool for EditTool {
             return format!("error: cannot read {display}");
         };
         let Ok(previous) = String::from_utf8(previous) else {
-            return format!(
-                "error: {display} is not valid editable UTF-8; refusing to modify it"
-            );
+            return format!("error: {display} is not valid editable UTF-8; refusing to modify it");
         };
 
         let matches = previous.match_indices(old).count();
@@ -125,7 +123,8 @@ mod tests {
     use crate::config::Config;
 
     fn fresh_dir(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("turnip-test-edit-{tag}-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("turnip-test-edit-{tag}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -149,7 +148,10 @@ mod tests {
             &serde_json::json!({"path": "f.txt", "old_string": "beta", "new_string": "BETA"}),
             &mut io,
         );
-        assert_eq!(std::fs::read_to_string(dir.join("f.txt")).unwrap(), "alpha\nBETA\ngamma\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("f.txt")).unwrap(),
+            "alpha\nBETA\ngamma\n"
+        );
         assert!(output.starts_with("Edited f.txt"));
     }
 
