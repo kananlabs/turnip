@@ -16,6 +16,9 @@ Use `--provider ollama` or `--provider llamacpp` with a local server. turnip als
 supports Anthropic, OpenRouter, OpenCode Zen and Go, DeepSeek, and custom OpenAI
 Chat Completions or Anthropic Messages endpoints.
 
+Use `turnip login [provider]` and `turnip logout [provider]` to manage saved
+subscription credentials.
+
 Type `/help` for commands, `/provider` or `/model` to switch, and Ctrl+C to stop
 a running turn. With `-p`, stdout contains only the reply unless you add `--json`
 for JSONL output.

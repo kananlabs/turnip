@@ -97,6 +97,39 @@ pub fn write_credential(path: &Path, provider_id: &str, credential: &OAuthCreden
     write_private_json(path, &Value::Object(map))
 }
 
+/// Remove one provider's credential, preserving other entries. Returns
+/// whether an entry was removed. Deletes the file when it becomes empty.
+pub fn remove_credential(path: &Path, provider_id: &str) -> Result<bool> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => {
+            return Err(CoreError::message(format!(
+                "cannot read credentials: {error}"
+            )))
+        }
+    };
+    let mut map = serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|value| match value {
+            Value::Object(map) => Some(map),
+            _ => None,
+        })
+        .ok_or_else(|| {
+            CoreError::message("credentials file could not be parsed; refusing to modify it")
+        })?;
+    if map.remove(provider_id).is_none() {
+        return Ok(false);
+    }
+    if map.is_empty() {
+        fs::remove_file(path)
+            .map_err(|error| CoreError::message(format!("cannot remove credentials: {error}")))?;
+    } else {
+        write_private_json(path, &Value::Object(map))?;
+    }
+    Ok(true)
+}
+
 fn write_private_json(path: &Path, value: &Value) -> Result<()> {
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
     let temp = match parent {
@@ -201,6 +234,29 @@ mod tests {
         assert_eq!(loaded.access, "a");
         assert_eq!(loaded.expires, 42);
         assert_eq!(loaded.enterprise_url, None);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn removes_one_credential_and_cleans_up_empty_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "turnip-auth-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let path = dir.join("auth.json");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&path, r#"{"other":{"type":"api_key","key":"secret"}}"#).unwrap();
+        let cred = OAuthCredential::oauth("refresh", "access", 1234, None);
+        write_credential(&path, "github-copilot", &cred).unwrap();
+        assert!(remove_credential(&path, "github-copilot").unwrap());
+        assert!(read_credential(&path, "github-copilot").is_none());
+        assert_eq!(read_map(&path)["other"]["key"], "secret");
+        assert!(!remove_credential(&path, "github-copilot").unwrap());
+        assert!(remove_credential(&path, "other").unwrap());
+        assert!(!path.exists());
+
+        fs::write(&path, "{not json").unwrap();
+        assert!(remove_credential(&path, "github-copilot").is_err());
         fs::remove_dir_all(&dir).ok();
     }
 

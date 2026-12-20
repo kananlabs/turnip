@@ -23,6 +23,12 @@ enum Command {
         #[arg(long)]
         enterprise: Option<String>,
     },
+    /// Log out from a subscription provider
+    Logout {
+        /// Provider id (default: github-copilot)
+        #[arg(default_value = "github-copilot")]
+        provider: String,
+    },
 }
 
 #[derive(Debug, Parser)]
@@ -86,12 +92,13 @@ struct Cli {
 
 fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
-    if let Some(Command::Login {
-        provider,
-        enterprise,
-    }) = &cli.command
-    {
-        return login(provider, enterprise.as_deref());
+    match &cli.command {
+        Some(Command::Login {
+            provider,
+            enterprise,
+        }) => return login(provider, enterprise.as_deref()),
+        Some(Command::Logout { provider }) => return logout(provider),
+        None => {}
     }
     if cli.list_sessions {
         return list_sessions();
@@ -228,6 +235,34 @@ fn login(provider: &str, enterprise: Option<&str>) -> std::process::ExitCode {
                     std::process::ExitCode::from(1)
                 }
             }
+        }
+        Err(error) => {
+            eprintln!("turnip: {error}");
+            std::process::ExitCode::from(1)
+        }
+    }
+}
+
+/// `turnip logout`: remove a saved subscription credential.
+fn logout(provider: &str) -> std::process::ExitCode {
+    if provider != "github-copilot" {
+        eprintln!(
+            "turnip: unknown logout provider '{provider}' (supported: github-copilot)"
+        );
+        return std::process::ExitCode::from(1);
+    }
+    let path = turnip_core::auth::credential_path();
+    match turnip_core::auth::remove_credential(&path, provider) {
+        Ok(true) => {
+            println!(
+                "Logged out of GitHub Copilot; credentials removed from {}",
+                path.display()
+            );
+            std::process::ExitCode::SUCCESS
+        }
+        Ok(false) => {
+            println!("Not logged in to GitHub Copilot");
+            std::process::ExitCode::SUCCESS
         }
         Err(error) => {
             eprintln!("turnip: {error}");
