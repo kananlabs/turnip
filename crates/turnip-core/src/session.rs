@@ -7,7 +7,7 @@
 //! so a reader following the file sees every record once and applies undo
 //! records itself.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
@@ -226,7 +226,7 @@ impl SessionLog {
         effort: Option<&str>,
         loaded_item_count: usize,
     ) -> Option<SessionLog> {
-        let file = OpenOptions::new().append(true).open(path).ok()?;
+        let file = crate::private::open_private_append(path).ok()?;
         let meta = SessionMeta {
             id: read_header_id(path).unwrap_or_else(|| {
                 path.file_stem()
@@ -261,14 +261,10 @@ impl SessionLog {
         }
         self.header_written = true;
         if let Some(dir) = self.path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+            let _ = crate::private::ensure_private_dir(dir);
         }
         if self.file.is_none() {
-            self.file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&self.path)
-                .ok();
+            self.file = crate::private::open_private_append(&self.path).ok();
         }
         if let Some(file) = &mut self.file {
             let header = SessionHeader {
@@ -514,9 +510,10 @@ pub fn fork_file(
     let Some(dir) = source_path.parent() else {
         return Err(CoreError::message("session file has no directory"));
     };
+    crate::private::ensure_private_dir(dir)?;
     let id = uuid::Uuid::new_v4().to_string();
     let path = dir.join(format!("{}-{id}.jsonl", file_timestamp_now()));
-    let mut file = File::create(&path)?;
+    let mut file = crate::private::create_private(&path)?;
     let header = SessionHeader {
         id: id.clone(),
         timestamp: file_timestamp_now(),
@@ -731,9 +728,9 @@ pub fn history_append(cwd: &Path, prompt: &str) -> Vec<String> {
     let single_line: String = prompt.replace('\n', " ");
     if !single_line.trim().is_empty() {
         if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+            let _ = crate::private::ensure_private_dir(dir);
         }
-        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
+        if let Ok(mut file) = crate::private::open_private_append(&path) {
             let _ = writeln!(file, "{single_line}");
         }
     }
@@ -863,6 +860,28 @@ mod tests {
         assert_eq!(loaded.meta.provider.as_deref(), Some("anthropic"));
         assert_eq!(loaded.meta.model, None);
         assert_eq!(loaded.meta.effort, None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_files_and_directories_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("turnip-private-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("20250101T000000Z-00000000-0000-0000-0000-000000000002.jsonl");
+        let mut log = SessionLog::open("openai", Some("gpt"), Some("GPT"), None).unwrap();
+        log.path = path.clone();
+        log.meta.cwd = dir.to_string_lossy().into_owned();
+        log.begin();
+        log.append(&[Item::user("secret")]);
+        log.flush();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let _resumed = SessionLog::resume(&path, "openai", Some("gpt"), None, None, 1).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         std::fs::remove_dir_all(&dir).ok();
     }
 

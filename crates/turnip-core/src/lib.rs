@@ -37,6 +37,7 @@ pub mod effort;
 pub mod error;
 pub mod item;
 pub mod model;
+mod private;
 pub mod provider;
 pub mod session;
 pub mod text;

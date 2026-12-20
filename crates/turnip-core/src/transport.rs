@@ -2,7 +2,6 @@
 //! an incremental SSE parser. All network I/O in the core goes through here.
 
 use std::collections::BTreeMap;
-use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -188,12 +187,8 @@ fn log_transcript(path: &Option<PathBuf>, record: serde_json::Value) {
     let Some(path) = path else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-    }
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+    let _ = crate::private::ensure_private_parent(path);
+    if let Ok(mut file) = crate::private::open_private_append(path) {
         if let Ok(line) = serde_json::to_string(&record) {
             let _ = writeln!(file, "{line}");
         }
@@ -622,5 +617,23 @@ mod tests {
         assert!(HttpError::new("x", None).retryable());
         assert!(!HttpError::new("x", Some(400)).retryable());
         assert!(!HttpError::new("x", Some(401)).retryable());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn transcript_files_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "turnip-transcript-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let path = root.join("logs").join("transcript.jsonl");
+        log_transcript(&Some(path.clone()), serde_json::json!({"a": 1}));
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        std::fs::remove_dir_all(root).ok();
     }
 }

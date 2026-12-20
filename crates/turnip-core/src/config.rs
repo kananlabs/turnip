@@ -899,10 +899,14 @@ fn read_json_object(path: &Path) -> std::result::Result<Map<String, Value>, Stri
 fn write_json(path: &Path, value: &Value) -> Result<()> {
     let body = serde_json::to_string_pretty(value).map_err(|e| CoreError::Message(e.to_string()))?;
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        crate::private::ensure_private_dir(parent)?;
     }
     let temp = path.with_extension("tmp");
-    std::fs::write(&temp, body.as_bytes())?;
+    {
+        use std::io::Write;
+        let mut file = crate::private::create_private(&temp)?;
+        file.write_all(body.as_bytes())?;
+    }
     #[cfg(windows)]
     {
         if path.exists() {

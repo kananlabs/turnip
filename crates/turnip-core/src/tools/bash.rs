@@ -5,7 +5,7 @@
 //! found on `PATH` (WSL or Git Bash) and falls back to PowerShell, so the
 //! same tool works natively on every platform; `bash.shell` configures it.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -243,14 +243,8 @@ impl ForegroundOutput {
             .spill_dir
             .join(format!("bash-{}.log", uuid::Uuid::new_v4()));
         let mut spilled = false;
-        if std::fs::create_dir_all(&self.spill_dir).is_ok() {
-            if let Ok(mut file) = OpenOptions::new()
-                .create(true)
-                .read(true)
-                .write(true)
-                .truncate(true)
-                .open(&path)
-            {
+        if crate::private::ensure_private_dir(&self.spill_dir).is_ok() {
+            if let Ok(mut file) = crate::private::create_private_read_write(&path) {
                 if file.write_all(&self.bytes).is_ok() && file.write_all(chunk).is_ok() {
                     self.bytes.clear();
                     self.spill = Some((path, file));

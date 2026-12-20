@@ -5,7 +5,7 @@
 //! cursor so a chatty job never has to be buffered in memory in full.
 
 use std::collections::HashMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -70,12 +70,7 @@ struct OutputFile {
 
 impl OutputFile {
     fn create(path: &Path) -> io::Result<OutputFile> {
-        let file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(true)
-            .open(path)?;
+        let file = crate::private::create_private_read_write(path)?;
         Ok(OutputFile {
             file,
             written: 0,
@@ -189,7 +184,7 @@ impl JobStore {
         timeout_ms: Option<u64>,
     ) -> Result<u32, String> {
         let dir = jobs_dir(&self.cwd);
-        fs::create_dir_all(&dir)
+        crate::private::ensure_private_dir(&dir)
             .map_err(|error| format!("cannot create jobs directory: {error}"))?;
         let mut inner = self.inner.lock().unwrap();
         let id = inner.next_id;
