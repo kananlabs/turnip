@@ -80,7 +80,11 @@ impl Tool for EditTool {
         let Ok(previous) = std::fs::read(&resolved) else {
             return format!("error: cannot read {display}");
         };
-        let previous = text::sanitize_utf8(&previous);
+        let Ok(previous) = String::from_utf8(previous) else {
+            return format!(
+                "error: {display} is not valid editable UTF-8; refusing to modify it"
+            );
+        };
 
         let matches = previous.match_indices(old).count();
         if matches == 0 {
@@ -166,5 +170,40 @@ mod tests {
             &mut io,
         );
         assert!(output.contains("not found"));
+    }
+
+    #[test]
+    fn rejects_invalid_utf8_without_changing_bytes() {
+        let dir = fresh_dir("invalid-utf8");
+        let path = dir.join("f.txt");
+        let original = b"alpha\xffbeta\n";
+        std::fs::write(&path, original).unwrap();
+        let tool = tool(&dir);
+        let mut io = ToolIo::quiet();
+        let output = tool.run(
+            &serde_json::json!({"path": "f.txt", "old_string": "alpha", "new_string": "ALPHA"}),
+            &mut io,
+        );
+        assert!(output.contains("valid editable UTF-8"), "{output}");
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn preserves_tabs_and_control_content_outside_replacement() {
+        let dir = fresh_dir("exact-bytes");
+        let path = dir.join("f.txt");
+        let original = "keep\tthis\r\ncontrol:\x01\x02\nold value\n";
+        std::fs::write(&path, original).unwrap();
+        let tool = tool(&dir);
+        let mut io = ToolIo::quiet();
+        let output = tool.run(
+            &serde_json::json!({"path": "f.txt", "old_string": "old value", "new_string": "new value"}),
+            &mut io,
+        );
+        assert!(output.starts_with("Edited f.txt"), "{output}");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "keep\tthis\r\ncontrol:\x01\x02\nnew value\n"
+        );
     }
 }
