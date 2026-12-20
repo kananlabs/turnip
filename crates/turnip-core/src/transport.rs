@@ -2,7 +2,9 @@
 //! an incremental SSE parser. All network I/O in the core goes through here.
 
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::fs::OpenOptions;
+use std::io::{Read, Write};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -179,6 +181,23 @@ impl SseParser {
 pub struct HttpTransport {
     client: reqwest::blocking::Client,
     pub policy: RetryPolicy,
+    transcript: Option<PathBuf>,
+}
+
+fn log_transcript(path: &Option<PathBuf>, record: serde_json::Value) {
+    let Some(path) = path else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        if let Ok(line) = serde_json::to_string(&record) {
+            let _ = writeln!(file, "{line}");
+        }
+    }
 }
 
 impl HttpTransport {
@@ -191,7 +210,17 @@ impl HttpTransport {
             .user_agent(concat!("turnip/", env!("CARGO_PKG_VERSION")))
             .build()
             .expect("reqwest client builds");
-        HttpTransport { client, policy }
+        HttpTransport {
+            client,
+            policy,
+            transcript: None,
+        }
+    }
+
+    /// Append request and response records to `path` when set.
+    pub fn with_transcript(mut self, path: Option<PathBuf>) -> Self {
+        self.transcript = path;
+        self
     }
 
     /// One non-streaming request (model listings, probes). A `timeout`
@@ -207,6 +236,15 @@ impl HttpTransport {
         let method: reqwest::Method = method
             .parse()
             .map_err(|e| HttpError::new(format!("invalid method: {e}"), None))?;
+        log_transcript(
+            &self.transcript,
+            serde_json::json!({
+                "direction": "request",
+                "method": method.as_str(),
+                "url": url,
+                "body": body,
+            }),
+        );
         let mut request = self.client.request(method, url);
         for (name, value) in headers {
             request = request.header(name, value);
@@ -217,13 +255,44 @@ impl HttpTransport {
         if let Some(timeout) = timeout {
             request = request.timeout(timeout);
         }
-        let response = request
-            .send()
-            .map_err(|e| HttpError::new(e.to_string(), None))?;
+        let response = match request.send() {
+            Ok(response) => response,
+            Err(error) => {
+                log_transcript(
+                    &self.transcript,
+                    serde_json::json!({
+                        "direction": "error",
+                        "url": url,
+                        "error": error.to_string(),
+                    }),
+                );
+                return Err(HttpError::new(error.to_string(), None));
+            }
+        };
         let status = response.status();
-        let text = response
-            .text()
-            .map_err(|e| HttpError::new(e.to_string(), None))?;
+        let text = match response.text() {
+            Ok(text) => text,
+            Err(error) => {
+                log_transcript(
+                    &self.transcript,
+                    serde_json::json!({
+                        "direction": "error",
+                        "url": url,
+                        "error": error.to_string(),
+                    }),
+                );
+                return Err(HttpError::new(error.to_string(), None));
+            }
+        };
+        log_transcript(
+            &self.transcript,
+            serde_json::json!({
+                "direction": "response",
+                "url": url,
+                "status": status.as_u16(),
+                "body": text,
+            }),
+        );
         if !status.is_success() {
             return Err(HttpError::new(
                 crate::provider::api_error_message(&text),
@@ -250,6 +319,15 @@ impl HttpTransport {
             body.push('=');
             body.push_str(&percent_encode(value));
         }
+        log_transcript(
+            &self.transcript,
+            serde_json::json!({
+                "direction": "request",
+                "method": "POST",
+                "url": url,
+                "body": body,
+            }),
+        );
         let mut request = self.client.post(url).header(
             "Content-Type",
             "application/x-www-form-urlencoded",
@@ -261,13 +339,33 @@ impl HttpTransport {
         if let Some(timeout) = timeout {
             request = request.timeout(timeout);
         }
-        let response = request
-            .send()
-            .map_err(|e| HttpError::new(e.to_string(), None))?;
+        let response = match request.send() {
+            Ok(response) => response,
+            Err(error) => {
+                log_transcript(
+                    &self.transcript,
+                    serde_json::json!({
+                        "direction": "error",
+                        "url": url,
+                        "error": error.to_string(),
+                    }),
+                );
+                return Err(HttpError::new(error.to_string(), None));
+            }
+        };
         let status = response.status();
         let text = response
             .text()
             .map_err(|e| HttpError::new(e.to_string(), None))?;
+        log_transcript(
+            &self.transcript,
+            serde_json::json!({
+                "direction": "response",
+                "url": url,
+                "status": status.as_u16(),
+                "body": text,
+            }),
+        );
         if !status.is_success() {
             return Err(HttpError::new(
                 crate::provider::api_error_message(&text),
@@ -293,6 +391,16 @@ impl HttpTransport {
         let max_attempts = self.policy.max_retries.saturating_add(1);
         let mut attempt = 1;
         loop {
+            log_transcript(
+                &self.transcript,
+                serde_json::json!({
+                    "direction": "request",
+                    "method": "POST",
+                    "url": url,
+                    "attempt": attempt,
+                    "body": body,
+                }),
+            );
             let mut request = self.client.post(url);
             for (name, value) in headers {
                 request = request.header(name, value);
@@ -302,15 +410,47 @@ impl HttpTransport {
                 Ok(response) => {
                     let status = response.status();
                     if status.is_success() {
-                        return Ok(SseReader::spawn(response));
+                        log_transcript(
+                            &self.transcript,
+                            serde_json::json!({
+                                "direction": "response",
+                                "url": url,
+                                "status": status.as_u16(),
+                                "stream": true,
+                            }),
+                        );
+                        return Ok(SseReader::spawn(
+                            response,
+                            self.transcript.clone(),
+                            url.to_string(),
+                        ));
                     }
                     let text = response.text().unwrap_or_default();
+                    log_transcript(
+                        &self.transcript,
+                        serde_json::json!({
+                            "direction": "response",
+                            "url": url,
+                            "status": status.as_u16(),
+                            "body": text,
+                        }),
+                    );
                     HttpError::new(
                         crate::provider::api_error_message(&text),
                         Some(status.as_u16()),
                     )
                 }
-                Err(error) => HttpError::new(error.to_string(), None),
+                Err(error) => {
+                    log_transcript(
+                        &self.transcript,
+                        serde_json::json!({
+                            "direction": "error",
+                            "url": url,
+                            "error": error.to_string(),
+                        }),
+                    );
+                    HttpError::new(error.to_string(), None)
+                }
             };
             if attempt >= max_attempts || !failure.retryable() {
                 return Err(StreamRequestError::Http(failure));
@@ -354,7 +494,11 @@ pub struct SseReader {
 }
 
 impl SseReader {
-    fn spawn(response: reqwest::blocking::Response) -> SseReader {
+    fn spawn(
+        response: reqwest::blocking::Response,
+        transcript: Option<PathBuf>,
+        url: String,
+    ) -> SseReader {
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
             let mut reader = response;
@@ -363,6 +507,14 @@ impl SseReader {
                 match reader.read(&mut chunk) {
                     Ok(0) => break,
                     Ok(n) => {
+                        log_transcript(
+                            &transcript,
+                            serde_json::json!({
+                                "direction": "response_chunk",
+                                "url": url,
+                                "data": String::from_utf8_lossy(&chunk[..n]),
+                            }),
+                        );
                         if sender.send(Ok(chunk[..n].to_vec())).is_err() {
                             break; // caller went away; drop the transfer
                         }

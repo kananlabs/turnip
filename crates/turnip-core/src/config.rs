@@ -436,7 +436,13 @@ pub fn validate_setting(key: &str, value: &str) -> Result<()> {
             }
         }
         Kind::Tokens => {
-            if parse_token_count(value) <= 0 {
+            let parsed = parse_count_checked(value, 1000);
+            let valid = match parsed {
+                Some(0) if key == "compact.keep_recent" => true,
+                Some(tokens) if tokens > 0 => true,
+                _ => false,
+            };
+            if !valid {
                 return Err(invalid());
             }
         }
@@ -461,6 +467,10 @@ pub fn parse_token_count(input: &str) -> i64 {
 }
 
 fn parse_count(input: &str, scale: u64) -> u64 {
+    parse_count_checked(input, scale).unwrap_or(0)
+}
+
+fn parse_count_checked(input: &str, scale: u64) -> Option<u64> {
     let lower = input.trim().to_ascii_lowercase();
     let (number, multiplier) = if let Some(n) = lower.strip_suffix("kb") {
         (n, scale)
@@ -473,10 +483,7 @@ fn parse_count(input: &str, scale: u64) -> u64 {
     } else {
         (lower.as_str(), 1)
     };
-    number
-        .parse::<u64>()
-        .unwrap_or(0)
-        .saturating_mul(multiplier)
+    number.parse::<u64>().ok().map(|n| n.saturating_mul(multiplier))
 }
 
 /// Parse a non-negative duration with an optional ms/s/m/h suffix and return
@@ -714,11 +721,10 @@ impl Config {
     }
 
     pub fn tokens_or(&self, key: &str, default: i64) -> i64 {
-        let parsed = self
-            .str(key)
-            .map(|v| parse_token_count(&v))
-            .unwrap_or(0);
-        if parsed > 0 { parsed } else { default }
+        self.str(key)
+            .and_then(|value| parse_count_checked(&value, 1000))
+            .map(|tokens| tokens as i64)
+            .unwrap_or(default)
     }
 
     /// Immediate member names at `key` across both file tiers.
@@ -771,32 +777,24 @@ impl Config {
     }
 
     /// Persist a provider-bound selection to state.json in one write, so the
-    /// next run starts where the last left off. `None` keeps the stored value
-    /// for the same provider; switching providers selects the new default.
+    /// next run starts where the last left off. Missing model/effort clear
+    /// the stored values.
     pub fn persist_selection(
         &mut self,
         provider: &str,
         model: Option<&str>,
         effort: Option<&str>,
     ) -> Result<()> {
-        let previous = self.str("provider").unwrap_or_default();
-        if previous != provider {
-            self.state
-                .insert("provider".into(), Value::String(provider.to_string()));
-            self.state.insert("model".into(), Value::Null);
-            self.state.insert("effort".into(), Value::Null);
-        } else {
-            self.state
-                .insert("provider".into(), Value::String(provider.to_string()));
-        }
-        if let Some(model) = model {
-            self.state
-                .insert("model".into(), Value::String(model.to_string()));
-        }
-        if let Some(effort) = effort {
-            self.state
-                .insert("effort".into(), Value::String(effort.to_string()));
-        }
+        self.state
+            .insert("provider".into(), Value::String(provider.to_string()));
+        self.state.insert(
+            "model".into(),
+            model.map_or(Value::Null, |value| Value::String(value.to_string())),
+        );
+        self.state.insert(
+            "effort".into(),
+            effort.map_or(Value::Null, |value| Value::String(value.to_string())),
+        );
         write_json(&self.state_path, &Value::Object(self.state.clone()))?;
         Ok(())
     }
@@ -932,6 +930,8 @@ mod tests {
         assert!(validate_setting("sort_models", "auto").is_ok());
         assert!(validate_setting("tool_output_cap", "50k").is_ok());
         assert!(validate_setting("tool_output_cap", "0").is_err());
+        assert!(validate_setting("compact.keep_recent", "0").is_ok());
+        assert!(validate_setting("compact.keep_recent", "nope").is_err());
         assert!(validate_setting("bash.timeout", "2m").is_ok());
         assert!(validate_setting("bash.timeout", "soon").is_err());
         assert!(validate_setting("max_turns", "0").is_ok());
@@ -981,6 +981,36 @@ mod tests {
         assert_eq!(config.str("compact.threshold").as_deref(), Some("85"));
         config.set_run("effort", None);
         assert_eq!(config.source("effort"), None);
+    }
+
+    #[test]
+    fn tokens_or_honors_explicit_zero() {
+        let mut config = Config::default();
+        config.set_run("compact.keep_recent", Some("0"));
+        assert_eq!(config.tokens_or("compact.keep_recent", 20_000), 0);
+        config.set_run("compact.keep_recent", Some("invalid"));
+        assert_eq!(config.tokens_or("compact.keep_recent", 20_000), 20_000);
+    }
+
+    #[test]
+    fn persist_selection_overwrites_cleared_values() {
+        let dir = std::env::temp_dir().join(format!(
+            "turnip-config-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let mut config = Config::default();
+        config.file_path = dir.join("config.json");
+        config.state_path = dir.join("state.json");
+        config
+            .persist_selection("openai", Some("gpt-5"), Some("high"))
+            .unwrap();
+        assert_eq!(config.str("provider").as_deref(), Some("openai"));
+        assert_eq!(config.str("model").as_deref(), Some("gpt-5"));
+        assert_eq!(config.str("effort").as_deref(), Some("high"));
+        config.persist_selection("openai", None, None).unwrap();
+        assert_eq!(config.str("model"), None);
+        assert_eq!(config.str("effort"), None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

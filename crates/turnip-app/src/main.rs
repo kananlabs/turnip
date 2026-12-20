@@ -52,15 +52,15 @@ struct Cli {
     effort: Option<String>,
 
     /// Resume the newest recorded session for this directory
-    #[arg(short, long)]
+    #[arg(short, long, conflicts_with_all = ["resume", "fork"])]
     r#continue: bool,
 
     /// Resume a specific session file
-    #[arg(short, long, value_name = "PATH")]
+    #[arg(short, long, value_name = "PATH", conflicts_with_all = ["continue", "fork"])]
     resume: Option<String>,
 
     /// Branch from a session file into a new one instead of continuing it
-    #[arg(long, value_name = "PATH")]
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["continue", "resume"])]
     fork: Option<String>,
 
     /// List recorded sessions for this directory
@@ -102,7 +102,13 @@ fn main() -> std::process::ExitCode {
         model: cli.model.clone(),
         effort: cli.effort.clone(),
     };
-    let mut app = App::bootstrap(&selection, cli.json, cli.raw, cli.no_session);
+    let mut app = match App::bootstrap(&selection, cli.json, cli.raw, cli.no_session) {
+        Ok(app) => app,
+        Err(error) => {
+            eprintln!("turnip: {error}");
+            return std::process::ExitCode::from(1);
+        }
+    };
     if cli.bare {
         app.config.set_run("no_agents_md", Some("on"));
     }
@@ -113,7 +119,15 @@ fn main() -> std::process::ExitCode {
     } else if let Some(path) = &cli.fork {
         Some(std::path::PathBuf::from(path))
     } else if cli.r#continue {
-        app.newest_session()
+        match app.newest_session() {
+            Some(path) => Some(path),
+            None => {
+                eprintln!(
+                    "turnip: no recorded sessions for this directory; starting a fresh one"
+                );
+                None
+            }
+        }
     } else {
         None
     };
@@ -127,10 +141,20 @@ fn main() -> std::process::ExitCode {
             // recording there.
             let loaded = app.loaded.as_ref().expect("loaded above");
             let mut meta = loaded.meta.clone();
-            meta.provider = Some(app.provider_descriptor.as_ref().map(|d| d.id.clone()).unwrap_or_default());
+            if let Some(provider) = app
+                .provider_descriptor
+                .as_ref()
+                .map(|descriptor| descriptor.id.clone())
+                .or_else(|| loaded.meta.provider.clone())
+            {
+                meta.provider = Some(provider);
+            }
             match session::fork_file(std::path::Path::new(source), &loaded.items, &meta) {
                 Ok(forked) => {
-                    let _ = app.load_session(&forked);
+                    if let Err(error) = app.load_session(&forked) {
+                        eprintln!("turnip: {error}");
+                        return std::process::ExitCode::from(1);
+                    }
                 }
                 Err(error) => {
                     eprintln!("turnip: {error}");

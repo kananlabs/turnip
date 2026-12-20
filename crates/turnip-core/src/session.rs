@@ -545,10 +545,10 @@ pub fn list(cwd: &Path) -> Vec<SessionEntry> {
     let Some(dir) = bucket_dir(cwd) else {
         return Vec::new();
     };
-    let mut entries = Vec::new();
     let Ok(read_dir) = std::fs::read_dir(&dir) else {
-        return entries;
+        return Vec::new();
     };
+    let mut entries: Vec<(u128, SessionEntry)> = Vec::new();
     for entry in read_dir.flatten() {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
@@ -562,7 +562,7 @@ pub fn list(cwd: &Path) -> Vec<SessionEntry> {
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .unwrap_or_default();
-        entries.push(SessionEntry {
+        let entry = SessionEntry {
             id: path
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
@@ -570,10 +570,11 @@ pub fn list(cwd: &Path) -> Vec<SessionEntry> {
             path,
             mtime_secs: mtime.as_secs() as i64,
             label: SessionLabel::default(),
-        });
+        };
+        entries.push((mtime.as_nanos(), entry));
     }
-    entries.sort_by(|a, b| b.mtime_secs.cmp(&a.mtime_secs));
-    entries
+    entries.sort_by(|a, b| b.0.cmp(&a.0));
+    entries.into_iter().map(|(_, entry)| entry).collect()
 }
 
 /// Populate a picker label from a bounded file prefix: the first typed prompt

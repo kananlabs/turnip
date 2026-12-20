@@ -63,13 +63,23 @@ impl AgentSession {
         cwd: &Path,
     ) -> AgentSession {
         let model = config.str("model").or_else(|| provider.default_model());
+        let effort = if raw_mode {
+            None
+        } else {
+            resolve_effort(provider, config, model.as_deref())
+        };
+        let system_prompt = if raw_mode {
+            String::new()
+        } else {
+            env::build_system_prompt(config, cwd)
+        };
         AgentSession {
             provider_id: provider.id().to_string(),
             provider_label: provider.display_name().to_string(),
             model_label: model.as_deref().map(|m| provider.model_label(m)),
-            effort: resolve_effort(provider, config, model.as_deref()),
+            effort,
             model,
-            system_prompt: env::build_system_prompt(config, cwd),
+            system_prompt,
             raw_mode,
             tools: if raw_mode { Vec::new() } else { tool_defs },
             items: Vec::new(),
@@ -108,6 +118,10 @@ impl AgentSession {
 
     /// Rebuild the system prompt after prompt-related configuration changes.
     pub fn rebuild_system_prompt(&mut self, config: &Config, cwd: &Path) {
+        if self.raw_mode {
+            self.system_prompt.clear();
+            return;
+        }
         self.system_prompt = env::build_system_prompt(config, cwd);
     }
 
@@ -326,9 +340,8 @@ pub enum ResumeTail {
     Clean,
 }
 
-/// Resolve the effective effort: config, then provider default, then the
-/// provider's accepted set intersected with the requested value.
-fn resolve_effort(
+/// Resolve the configured effort against what the provider/model accepts.
+pub fn resolve_effort(
     provider: &dyn Provider,
     config: &Config,
     model: Option<&str>,

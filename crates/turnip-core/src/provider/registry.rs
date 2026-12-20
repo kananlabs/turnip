@@ -462,5 +462,10 @@ pub fn transport_from_config(config: &Config) -> HttpTransport {
         retry_base_ms: config.duration_ms_or("http.retry_base", 1000).max(0) as u64,
         idle_timeout_ms: config.duration_ms_or("http.idle_timeout", 600_000).max(0) as u64,
     })
+    .with_transcript(
+        config
+            .str("transcript")
+            .map(std::path::PathBuf::from),
+    )
 }
 

@@ -40,11 +40,14 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": {"message": "not found"}})
 
     def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        body = json.loads(self.rfile.read(length) or b"{}")
+        if self.path.startswith("/v1/responses"):
+            self._handle_responses(body)
+            return
         if not self.path.startswith("/v1/chat/completions"):
             self._send_json(404, {"error": {"message": "not found"}})
             return
-        length = int(self.headers.get("Content-Length", 0))
-        body = json.loads(self.rfile.read(length) or b"{}")
         saw_tool_result = any(m.get("role") == "tool" for m in body.get("messages", []))
 
         self.send_response(200)
@@ -82,6 +85,132 @@ class Handler(BaseHTTPRequestHandler):
             emit(sse_chunk(delta={}, finish="stop"))
             emit(sse_chunk(usage=usage))
             emit("data: [DONE]\n\n")
+
+    def _handle_responses(self, body):
+        saw_tool_result = any(
+            isinstance(item, dict) and item.get("type") == "function_call_output"
+            for item in body.get("input", [])
+        )
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+
+        def emit(event):
+            self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
+            self.wfile.flush()
+
+        usage = {
+            "input_tokens": 111,
+            "output_tokens": 7,
+            "input_tokens_details": {"cached_tokens": 20},
+        }
+        if not body.get("tools"):
+            emit({"type": "response.created", "response": {"id": "resp_summary", "model": "mock-1"}})
+            emit({
+                "type": "response.output_item.added",
+                "output_index": 0,
+                "item": {"type": "message", "id": "msg_summary", "role": "assistant", "content": []},
+            })
+            emit({
+                "type": "response.output_text.delta",
+                "output_index": 0,
+                "delta": "Compacted summary.",
+            })
+            emit({
+                "type": "response.output_item.done",
+                "output_index": 0,
+                "item": {
+                    "type": "message",
+                    "id": "msg_summary",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": "Compacted summary."}],
+                },
+            })
+            emit({
+                "type": "response.completed",
+                "response": {
+                    "id": "resp_summary",
+                    "model": "mock-1",
+                    "status": "completed",
+                    "usage": usage,
+                },
+            })
+        elif not saw_tool_result:
+            emit({"type": "response.created", "response": {"id": "resp_1", "model": "mock-1"}})
+            emit({
+                "type": "response.output_item.added",
+                "output_index": 0,
+                "item": {
+                    "type": "function_call",
+                    "id": "fc_1",
+                    "call_id": "call_1",
+                    "name": "bash",
+                    "arguments": "",
+                },
+            })
+            emit({
+                "type": "response.function_call_arguments.delta",
+                "output_index": 0,
+                "delta": "{\"command\": \"echo hello-from-tool\"}",
+            })
+            emit({
+                "type": "response.output_item.done",
+                "output_index": 0,
+                "item": {
+                    "type": "function_call",
+                    "id": "fc_1",
+                    "call_id": "call_1",
+                    "name": "bash",
+                    "arguments": "{\"command\": \"echo hello-from-tool\"}",
+                    "status": "completed",
+                },
+            })
+            emit({
+                "type": "response.completed",
+                "response": {
+                    "id": "resp_1",
+                    "model": "mock-1",
+                    "status": "completed",
+                    "usage": usage,
+                },
+            })
+        else:
+            emit({"type": "response.created", "response": {"id": "resp_2", "model": "mock-1"}})
+            emit({
+                "type": "response.output_item.added",
+                "output_index": 0,
+                "item": {"type": "message", "id": "msg_1", "role": "assistant", "content": []},
+            })
+            for text in ["The tool said: ", "hello-from-tool", ". Done."]:
+                emit({
+                    "type": "response.output_text.delta",
+                    "output_index": 0,
+                    "delta": text,
+                })
+            emit({
+                "type": "response.output_item.done",
+                "output_index": 0,
+                "item": {
+                    "type": "message",
+                    "id": "msg_1",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{
+                        "type": "output_text",
+                        "text": "The tool said: hello-from-tool. Done.",
+                    }],
+                },
+            })
+            emit({
+                "type": "response.completed",
+                "response": {
+                    "id": "resp_2",
+                    "model": "mock-1",
+                    "status": "completed",
+                    "usage": usage,
+                },
+            })
 
 
 if __name__ == "__main__":

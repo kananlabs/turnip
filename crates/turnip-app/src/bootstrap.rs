@@ -51,7 +51,12 @@ impl App {
     /// Load configuration, apply run overrides, and resolve as much as
     /// possible without a terminal. Provider/model resolution happens here
     /// when configured; interactive pickers fill the gaps later.
-    pub fn bootstrap(selection: &Selection, json: bool, raw: bool, no_session: bool) -> App {
+    pub fn bootstrap(
+        selection: &Selection,
+        json: bool,
+        raw: bool,
+        no_session: bool,
+    ) -> Result<App, String> {
         let mut config = Config::load();
         for warning in &config.warnings {
             eprintln!("warning: {warning}");
@@ -91,45 +96,64 @@ impl App {
             model_discovered: false,
         };
 
-        app.select_provider();
+        app.select_provider()?;
         app.select_model();
         // Remember the selection for the next run, unless the model came
         // from transient server state (it must not be persisted).
         if let Some(descriptor) = app.provider_descriptor.clone() {
             let model = app.config.str("model");
+            let requested_effort = app.config.str("effort");
+            let resolved_effort = app.provider.as_ref().and_then(|provider| {
+                turnip_core::agent::resolve_effort(
+                    provider.as_ref(),
+                    &app.config,
+                    model.as_deref(),
+                )
+            });
+            if let Some(requested) = requested_effort.as_deref() {
+                match resolved_effort.as_deref() {
+                    Some(level) if level != requested => eprintln!(
+                        "warning: effort '{requested}' is not accepted; using '{level}'"
+                    ),
+                    None => eprintln!(
+                        "warning: effort '{requested}' is not accepted by this provider/model"
+                    ),
+                    _ => {}
+                }
+            }
             if !app.model_discovered {
                 let _ = app.config.persist_selection(
                     &descriptor.id,
                     model.as_deref(),
-                    app.config.str("effort").as_deref(),
+                    resolved_effort.as_deref(),
                 );
             }
         }
-        app
+        Ok(app)
     }
 
     /// Resolve the provider from explicit selection or autoselection.
     /// Leaves it unset when nothing is available; interactive mode then
     /// opens a picker.
-    pub fn select_provider(&mut self) {
+    pub fn select_provider(&mut self) -> Result<(), String> {
         let transport = provider::registry::transport_from_config(&self.config);
         if let Some(name) = self.config.str("provider") {
-            if let Some(descriptor) = provider::registry::find(&self.config, &name) {
-                if let Err(reason) =
-                    provider::registry::availability(&self.config, &descriptor, &transport)
-                {
-                    eprintln!("warning: {reason}");
-                }
-                if let Some(warning) =
-                    provider::registry::bare_api_key_warning(&self.config, &descriptor)
-                {
-                    eprintln!("warning: {warning}");
-                }
-                self.provider_descriptor = Some(descriptor.clone());
-                self.provider = provider::registry::build(&self.config, &descriptor, transport);
-                return;
+            let Some(descriptor) = provider::registry::find(&self.config, &name) else {
+                return Err(format!("unknown provider '{name}'"));
+            };
+            if let Err(reason) =
+                provider::registry::availability(&self.config, &descriptor, &transport)
+            {
+                eprintln!("warning: {reason}");
             }
-            eprintln!("warning: unknown provider '{name}'");
+            if let Some(warning) =
+                provider::registry::bare_api_key_warning(&self.config, &descriptor)
+            {
+                eprintln!("warning: {warning}");
+            }
+            self.provider_descriptor = Some(descriptor.clone());
+            self.provider = provider::registry::build(&self.config, &descriptor, transport);
+            return Ok(());
         }
         if let Some((descriptor, built)) = provider::registry::autoselect(&self.config, &transport) {
             if let Some(warning) =
@@ -141,6 +165,7 @@ impl App {
             self.provider_descriptor = Some(descriptor.clone());
             self.provider = Some(built);
         }
+        Ok(())
     }
 
     /// Resolve the model: configuration, then the provider default, then

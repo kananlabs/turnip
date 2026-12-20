@@ -148,7 +148,7 @@ impl Repl {
                     return Err("no provider selected".into());
                 };
                 app.config.set_run("provider", Some(&id));
-                app.select_provider();
+                app.select_provider()?;
                 app.provider
                     .take()
                     .ok_or_else(|| format!("cannot construct provider '{id}'"))?
@@ -234,8 +234,11 @@ impl Repl {
                 Err(_) => return 1,
             }
             while let Some(prompt) = self.queued_prompt.take() {
-                // A prompt was typed during the previous turn.
-                self.submit_prompt(prompt);
+                // Input typed during the previous turn: slash commands run
+                // as commands, other text starts the next turn.
+                if !self.submit(prompt) {
+                    return 0;
+                }
             }
             self.render_idle();
         }
@@ -414,7 +417,10 @@ impl Repl {
 
     /// Interactive model resolution.
     fn pick_model(&mut self) -> Result<(), String> {
-        let models = self.provider.list_models().unwrap_or_default();
+        let models = self
+            .provider
+            .list_models()
+            .map_err(|error| format!("cannot list models: {error}"))?;
         if models.is_empty() {
             return Err("no models available".into());
         }
@@ -477,13 +483,64 @@ impl Repl {
                 self.session
                     .rebuild_system_prompt(&self.config, &self.cwd);
             }
-            "tool_output_cap" | "bash.timeout" | "bash.timeout_max" | "bash.shell" => {
+            "tool_output_cap"
+            | "bash.timeout"
+            | "bash.timeout_max"
+            | "bash.shell"
+            | "bash.env_allow"
+            | "path.allow"
+            | "path.deny" => {
                 self.tools = ToolRegistry::new(ToolEnv {
                     cwd: self.cwd.clone(),
                     config: self.config.clone(),
                 });
             }
+            "no_session" => {
+                let enabled =
+                    recording_enabled(&self.config, self.provider.is_local());
+                if enabled && self.session_log.is_none() {
+                    if let Some(mut log) = SessionLog::open(
+                        &self.session.provider_id,
+                        self.session.model.as_deref(),
+                        self.session.model_label.as_deref(),
+                        self.session.effort.as_deref(),
+                    ) {
+                        log.begin();
+                        log.append(&self.session.items);
+                        log.flush();
+                        self.session_log = Some(log);
+                    }
+                } else if !enabled {
+                    if let Some(log) = &mut self.session_log {
+                        log.flush();
+                    }
+                    self.session_log = None;
+                }
+            }
+            "transcript"
+            | "http.max_retries"
+            | "http.retry_base"
+            | "http.idle_timeout" => {
+                self.refresh_provider();
+            }
+            other if other.starts_with("providers.") => {
+                let prefix = format!("providers.{}.", self.session.provider_id);
+                if other.starts_with(&prefix) {
+                    self.refresh_provider();
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// Rebuild the active provider in place after provider-related settings
+    /// change, preserving the conversation and selection.
+    fn refresh_provider(&mut self) {
+        let id = self.session.provider_id.clone();
+        if let Some(descriptor) =
+            turnip_core::provider::registry::find(&self.config, &id)
+        {
+            let _ = self.switch_provider(&descriptor);
         }
     }
 
@@ -558,7 +615,7 @@ impl Repl {
             ("/clear", "clear the screen"),
             ("/quit", "exit"),
             ("", "submit an empty line to continue an interrupted turn"),
-            ("Ctrl+C", "interrupt the running turn; clear the input; twice on empty exits"),
+            ("Ctrl+C", "interrupt the running turn; clear a draft; quit on an empty prompt"),
         ];
         self.push_note("commands:");
         for (name, description) in help {
@@ -771,6 +828,7 @@ impl Repl {
                 self.session.model_label.as_deref(),
                 self.session.effort.as_deref(),
             );
+            self.session.session_id = log.meta.id.clone();
         }
         self.push_note("started a new conversation");
     }
@@ -827,7 +885,23 @@ impl Repl {
 
     fn cmd_undo(&mut self, rest: &str) {
         let count = self.session.user_turn_count();
-        let undo_count: usize = rest.parse().unwrap_or(1);
+        let undo_count: usize = if rest.is_empty() {
+            1
+        } else {
+            match rest.parse() {
+                Ok(value) => value,
+                Err(_) => {
+                    self.push_line(StyledLine::styled(
+                        format!("invalid turn count '{rest}'"),
+                        LineStyle {
+                            error: true,
+                            ..Default::default()
+                        },
+                    ));
+                    return;
+                }
+            }
+        };
         if undo_count == 0 || undo_count > count {
             self.push_note(&format!("conversation has {count} user turn(s)"));
             return;
@@ -929,14 +1003,18 @@ impl Repl {
         self.session.effort = meta.effort.clone();
         self.config.set_run("effort", self.session.effort.as_deref());
         self.session.session_id = meta.id.clone();
-        self.session_log = SessionLog::resume(
-            &path,
-            &self.session.provider_id,
-            self.session.model.as_deref(),
-            self.session.model_label.as_deref(),
-            self.session.effort.as_deref(),
-            self.session.items.len(),
-        );
+        self.session_log = if recording_enabled(&self.config, self.provider.is_local()) {
+            SessionLog::resume(
+                &path,
+                &self.session.provider_id,
+                self.session.model.as_deref(),
+                self.session.model_label.as_deref(),
+                self.session.effort.as_deref(),
+                self.session.items.len(),
+            )
+        } else {
+            None
+        };
         let _ = self.config.persist_selection(
             &self.session.provider_id,
             self.session.model.as_deref(),
@@ -965,15 +1043,26 @@ impl Repl {
         };
         match session::fork_file(&source, &self.session.items, &meta) {
             Ok(path) => {
-                self.session_log = SessionLog::resume(
+                if let Some(log) = SessionLog::resume(
                     &path,
                     &self.session.provider_id,
                     self.session.model.as_deref(),
                     self.session.model_label.as_deref(),
                     self.session.effort.as_deref(),
                     self.session.items.len(),
-                );
-                self.push_note(&format!("forked into {}", path.display()));
+                ) {
+                    self.session.session_id = log.meta.id.clone();
+                    self.session_log = Some(log);
+                    self.push_note(&format!("forked into {}", path.display()));
+                } else {
+                    self.push_line(StyledLine::styled(
+                        format!("cannot reopen forked session {}", path.display()),
+                        LineStyle {
+                            error: true,
+                            ..Default::default()
+                        },
+                    ));
+                }
             }
             Err(error) => self.push_line(StyledLine::styled(
                 error.to_string(),
@@ -1022,9 +1111,7 @@ impl Repl {
     }
 
     fn cmd_config(&mut self, rest: &str) {
-        let mut parts = rest.split_whitespace();
-        let key = parts.next();
-        let value = parts.next();
+        let (key, value) = parse_config_args(rest);
         match (key, value) {
             (None, _) => {
                 self.push_note(&format!(
@@ -1650,9 +1737,43 @@ fn print_banner(terminal: &mut Terminal, app: &App) {
     let _ = terminal.push_lines(&lines);
 }
 
+/// Split `/config` arguments into a key and the remaining value, preserving
+/// spaces inside the value.
+fn parse_config_args(rest: &str) -> (Option<&str>, Option<&str>) {
+    let trimmed = rest.trim();
+    if trimmed.is_empty() {
+        return (None, None);
+    }
+    match trimmed.split_once(char::is_whitespace) {
+        Some((key, value)) => (Some(key), Some(value.trim_start())),
+        None => (Some(trimmed), None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_args_preserve_spaces_in_values() {
+        assert_eq!(parse_config_args(""), (None, None));
+        assert_eq!(parse_config_args("markdown"), (Some("markdown"), None));
+        assert_eq!(
+            parse_config_args("markdown off"),
+            (Some("markdown"), Some("off"))
+        );
+        assert_eq!(
+            parse_config_args("system_prompt You are a helpful assistant"),
+            (
+                Some("system_prompt"),
+                Some("You are a helpful assistant")
+            )
+        );
+        assert_eq!(
+            parse_config_args("path.deny src/**, secret"),
+            (Some("path.deny"), Some("src/**, secret"))
+        );
+    }
 
     #[test]
     fn trailing_breaks_hold_only_bare_blank_lines() {
