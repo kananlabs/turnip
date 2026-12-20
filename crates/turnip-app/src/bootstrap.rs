@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use turnip_core::config::{Config, TriState};
+use turnip_core::config::{Config, Source, TriState};
 use turnip_core::provider::{self, Provider, ProviderDescriptor};
 use turnip_core::session::{self, SessionLoaded, SessionLog, SessionMeta};
 use turnip_core::tools::ToolRegistry;
@@ -199,36 +199,72 @@ impl App {
         let Some(loaded) = self.loaded.take() else {
             return;
         };
-        // A provider switch invalidates the recorded model and effort.
-        let selected_provider = self
-            .provider_descriptor
-            .as_ref()
-            .map(|d| d.id.clone())
-            .or_else(|| self.config.str("provider"));
-        let provider_changed = selected_provider.is_some_and(|id| {
-            loaded
-                .meta
-                .provider
-                .as_deref()
-                .is_none_or(|recorded| recorded != id)
-        });
-        if !provider_changed {
-            if self.config.str_below_run("model").is_none() {
-                if let Some(model) = loaded.meta.model.clone() {
-                    if !model.is_empty() {
-                        self.config.set_conversation("model", Some(&model));
-                    }
-                }
-            }
-            if self.config.str_below_run("effort").is_none() {
-                if let Some(effort) = loaded.meta.effort.clone() {
-                    if !effort.is_empty() {
-                        self.config.set_conversation("effort", Some(&effort));
+        let meta = loaded.meta.clone();
+        let recorded_provider = meta
+            .provider
+            .as_deref()
+            .filter(|provider| !provider.is_empty());
+        // Explicit per-run/config/env provider overrides win over the session;
+        // a persisted state.json provider is just the last selection.
+        let explicit_provider = matches!(
+            self.config.source("provider"),
+            Some(Source::Run | Source::Env | Source::File)
+        );
+        if !explicit_provider {
+            if let Some(recorded) = recorded_provider {
+                self.config.set_conversation("provider", Some(recorded));
+                let active = self
+                    .provider_descriptor
+                    .as_ref()
+                    .map(|descriptor| descriptor.id.as_str())
+                    .or_else(|| self.provider.as_ref().map(|provider| provider.id()));
+                if active != Some(recorded) {
+                    if let Some(descriptor) =
+                        provider::registry::find(&self.config, recorded)
+                    {
+                        let transport =
+                            provider::registry::transport_from_config(&self.config);
+                        if let Some(built) =
+                            provider::registry::build(&self.config, &descriptor, transport)
+                        {
+                            self.provider_descriptor = Some(descriptor);
+                            self.provider = Some(built);
+                        } else {
+                            eprintln!(
+                                "warning: cannot build recorded provider '{recorded}'; \
+                                 keeping current provider"
+                            );
+                        }
+                    } else {
+                        eprintln!(
+                            "warning: recorded provider '{recorded}' is not configured; \
+                             keeping current provider"
+                        );
                     }
                 }
             }
         }
-        let meta = loaded.meta.clone();
+        let active_provider = self
+            .provider_descriptor
+            .as_ref()
+            .map(|descriptor| descriptor.id.as_str())
+            .or_else(|| self.provider.as_ref().map(|provider| provider.id()));
+        let provider_matches_recorded = recorded_provider.is_none_or(|recorded| {
+            active_provider == Some(recorded)
+        });
+        if provider_matches_recorded {
+            // Only a run override (CLI flag) beats the resumed selection.
+            if self.config.source("model") != Some(Source::Run) {
+                if let Some(model) = meta.model.as_deref().filter(|model| !model.is_empty()) {
+                    self.config.set_conversation("model", Some(model));
+                }
+            }
+            if self.config.source("effort") != Some(Source::Run) {
+                if let Some(effort) = meta.effort.as_deref().filter(|effort| !effort.is_empty()) {
+                    self.config.set_conversation("effort", Some(effort));
+                }
+            }
+        }
         self.meta = Some(meta.clone());
         let is_local = self
             .provider
