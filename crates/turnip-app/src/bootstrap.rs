@@ -230,14 +230,24 @@ impl App {
         }
         let meta = loaded.meta.clone();
         self.meta = Some(meta.clone());
-        self.session_log = SessionLog::resume(
-            &loaded.path,
-            meta.provider.as_deref().unwrap_or("none"),
-            meta.model.as_deref(),
-            meta.model_label.as_deref(),
-            meta.effort.as_deref(),
-            loaded.items.len(),
-        );
+        let is_local = self
+            .provider
+            .as_ref()
+            .map(|provider| provider.is_local())
+            .or_else(|| self.provider_descriptor.as_ref().map(|d| d.local))
+            .unwrap_or(false);
+        self.session_log = if recording_enabled(&self.config, is_local) {
+            SessionLog::resume(
+                &loaded.path,
+                meta.provider.as_deref().unwrap_or("none"),
+                meta.model.as_deref(),
+                meta.model_label.as_deref(),
+                meta.effort.as_deref(),
+                loaded.items.len(),
+            )
+        } else {
+            None
+        };
         self.loaded = Some(loaded);
     }
 
@@ -283,6 +293,90 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use turnip_core::item::{Item, StreamUsage};
+    use turnip_core::provider::{Context, StreamEvent, StreamObserver};
+    use turnip_core::CoreError;
+
+    struct DoneProvider;
+
+    impl Provider for DoneProvider {
+        fn id(&self) -> &str { "test" }
+        fn display_name(&self) -> &str { "Test" }
+        fn default_model(&self) -> Option<String> { Some("m".into()) }
+        fn model_label(&self, model: &str) -> String { model.to_string() }
+        fn default_effort(&self) -> Option<String> { None }
+        fn list_efforts(&self, _model: &str) -> Vec<String> { Vec::new() }
+        fn model_info(&self, _model: &str) -> Option<turnip_core::model::ModelInfo> { None }
+        fn is_local(&self) -> bool { false }
+        fn list_models(&self) -> Result<Vec<turnip_core::model::ModelInfo>, String> {
+            Ok(Vec::new())
+        }
+        fn stream(
+            &self,
+            _context: &Context,
+            _model: &str,
+            observer: &mut dyn StreamObserver,
+        ) -> turnip_core::Result<()> {
+            if !observer.on_event(StreamEvent::TextDelta { text: "ok".into() }) {
+                return Err(CoreError::Aborted);
+            }
+            if !observer.on_event(StreamEvent::Done {
+                stop_reason: Some("stop".into()),
+                usage: StreamUsage::default(),
+                response: None,
+            }) {
+                return Err(CoreError::Aborted);
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn no_session_resume_leaves_source_unchanged() {
+        let dir = std::env::temp_dir().join(format!(
+            "turnip-no-session-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("session.jsonl");
+        let meta = SessionMeta {
+            id: "session-1".into(),
+            cwd: dir.to_string_lossy().into_owned(),
+            provider: Some("test".into()),
+            model: Some("m".into()),
+            model_label: None,
+            effort: None,
+        };
+        let mut body = serde_json::to_string(&session::header_json(&meta, None)).unwrap();
+        body.push('\n');
+        body.push_str(&serde_json::to_string(&Item::user("before")).unwrap());
+        body.push('\n');
+        std::fs::write(&source, &body).unwrap();
+        let original = std::fs::read(&source).unwrap();
+
+        let mut config = Config::default();
+        config.set_run("no_session", Some("on"));
+        config.set_run("model", Some("m"));
+        let mut app = App {
+            config,
+            cwd: dir.clone(),
+            json: true,
+            provider: Some(Box::new(DoneProvider)),
+            provider_descriptor: None,
+            loaded: None,
+            meta: None,
+            session_log: None,
+            raw: true,
+            model_discovered: false,
+        };
+        app.load_session(&source).unwrap();
+        app.adopt_loaded();
+        assert!(app.session_log.is_none());
+        let code = crate::oneshot::run(&mut app, "after".into());
+        assert_eq!(code, 0);
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn no_session_policy_honors_auto_and_overrides() {
