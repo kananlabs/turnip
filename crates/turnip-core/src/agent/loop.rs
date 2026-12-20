@@ -209,21 +209,16 @@ fn execute_calls(
     calls: Vec<PendingCall>,
     image_input: bool,
 ) {
-    for call in calls {
+    let mut calls = calls.into_iter();
+    while let Some(call) = calls.next() {
         let view = PendingCallView {
             id: call.id.clone(),
             name: call.name.clone(),
             arguments: call.arguments.clone(),
         };
         if !hooks.on_tool_start(&view) || signal.is_aborted() {
-            session.items.push(Item::ToolResult {
-                call_id: call.id,
-                output: super::INTERRUPT_MARKER.to_string(),
-                hidden_tail: 0,
-                images: Vec::new(),
-                origin: ItemOrigin::Skipped,
-            });
-            break;
+            skip_remaining(session, std::iter::once(call).chain(calls));
+            return;
         }
         if session.raw_mode {
             hooks.on_tool_end(&view, super::REFUSED_RESULT);
@@ -262,8 +257,26 @@ fn execute_calls(
             },
         });
         if interrupted || signal.is_aborted() {
-            break;
+            skip_remaining(session, calls);
+            return;
         }
+    }
+}
+
+/// Append skipped tool results for calls that never ran, so every ToolCall
+/// stays matched and providers accept the next request.
+fn skip_remaining(
+    session: &mut AgentSession,
+    calls: impl Iterator<Item = PendingCall>,
+) {
+    for call in calls {
+        session.items.push(Item::ToolResult {
+            call_id: call.id,
+            output: super::INTERRUPT_MARKER.to_string(),
+            hidden_tail: 0,
+            images: Vec::new(),
+            origin: ItemOrigin::Skipped,
+        });
     }
 }
 
@@ -353,4 +366,164 @@ fn maybe_autocompact(
     let result = compact::run(session, provider, config, hooks, signal, None);
     hooks.on_compaction(false);
     result.map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::ToolEnv;
+
+    fn session() -> AgentSession {
+        AgentSession {
+            provider_id: "test".into(),
+            provider_label: "Test".into(),
+            model: Some("test-model".into()),
+            model_label: None,
+            effort: None,
+            system_prompt: String::new(),
+            raw_mode: false,
+            tools: Vec::new(),
+            items: Vec::new(),
+            retired: Vec::new(),
+            worked_ms: 0,
+            last_user_turn_ms: -1,
+            session_id: "s".into(),
+        }
+    }
+
+    fn registry() -> ToolRegistry {
+        let cwd = std::env::temp_dir().join(format!(
+            "turnip-test-loop-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&cwd).unwrap();
+        ToolRegistry::new(ToolEnv {
+            cwd,
+            config: Config::default(),
+        })
+    }
+
+    fn call(id: &str, command: &str) -> PendingCall {
+        PendingCall {
+            id: id.to_string(),
+            name: "bash".to_string(),
+            arguments: serde_json::json!({"command": command}).to_string(),
+        }
+    }
+
+    struct Hooks {
+        deny_first: bool,
+        deny_second: bool,
+        interrupt_tick: bool,
+        seen: usize,
+    }
+
+    impl TurnHooks for Hooks {
+        fn on_tool_start(&mut self, _call: &PendingCallView) -> bool {
+            self.seen += 1;
+            !(self.deny_first && self.seen == 1)
+                && !(self.deny_second && self.seen == 2)
+        }
+
+        fn tick(&mut self) -> bool {
+            !self.interrupt_tick
+        }
+    }
+
+    fn results(session: &AgentSession) -> Vec<(String, ItemOrigin)> {
+        session
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::ToolResult {
+                    call_id, origin, ..
+                } => Some((call_id.clone(), *origin)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn interrupt_before_execution_skips_every_call() {
+        let mut session = session();
+        let tools = registry();
+        let mut hooks = Hooks {
+            deny_first: true,
+            deny_second: false,
+            interrupt_tick: false,
+            seen: 0,
+        };
+        execute_calls(
+            &mut session,
+            &tools,
+            &mut hooks,
+            &AbortSignal::new(),
+            vec![call("c1", "echo one"), call("c2", "echo two"), call("c3", "echo three")],
+            false,
+        );
+        assert_eq!(
+            results(&session),
+            vec![
+                ("c1".into(), ItemOrigin::Skipped),
+                ("c2".into(), ItemOrigin::Skipped),
+                ("c3".into(), ItemOrigin::Skipped),
+            ]
+        );
+    }
+
+    #[test]
+    fn interrupt_between_calls_skips_remaining_calls() {
+        let mut session = session();
+        let tools = registry();
+        let mut hooks = Hooks {
+            deny_first: false,
+            deny_second: true,
+            interrupt_tick: false,
+            seen: 0,
+        };
+        execute_calls(
+            &mut session,
+            &tools,
+            &mut hooks,
+            &AbortSignal::new(),
+            vec![call("c1", "echo one"), call("c2", "echo two"), call("c3", "echo three")],
+            false,
+        );
+        let results = results(&session);
+        assert_eq!(
+            results,
+            vec![
+                ("c1".into(), ItemOrigin::None),
+                ("c2".into(), ItemOrigin::Skipped),
+                ("c3".into(), ItemOrigin::Skipped),
+            ]
+        );
+    }
+
+    #[test]
+    fn interrupted_tool_skips_remaining_calls() {
+        let mut session = session();
+        let tools = registry();
+        let mut hooks = Hooks {
+            deny_first: false,
+            deny_second: false,
+            interrupt_tick: true,
+            seen: 0,
+        };
+        execute_calls(
+            &mut session,
+            &tools,
+            &mut hooks,
+            &AbortSignal::new(),
+            vec![call("c1", "sleep 5"), call("c2", "echo two")],
+            false,
+        );
+        assert_eq!(
+            results(&session),
+            vec![
+                ("c1".into(), ItemOrigin::Interrupted),
+                ("c2".into(), ItemOrigin::Skipped),
+            ]
+        );
+    }
 }
