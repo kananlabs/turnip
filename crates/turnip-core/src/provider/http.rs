@@ -223,29 +223,7 @@ impl HttpProvider {
             .request("GET", &url, headers, None, Some(Duration::from_secs(10)))
             .map_err(|e| e.to_string())?;
         let value: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-        let array = value
-            .get("data")
-            .or_else(|| value.get("models"))
-            .and_then(Value::as_array)
-            .ok_or("response holds no model list")?;
-        let mut models = Vec::new();
-        for entry in array {
-            let Some(id) = entry
-                .get("id")
-                .or_else(|| entry.get("name"))
-                .and_then(Value::as_str)
-            else {
-                continue;
-            };
-            let mut info = ModelInfo::new(id);
-            info.description = entry
-                .get("description")
-                .or_else(|| entry.get("display_name"))
-                .and_then(Value::as_str)
-                .map(String::from);
-            models.push(info);
-        }
-        Ok(models)
+        parse_openai_models(&value)
     }
 
     fn list_models_anthropic(&self, headers: &BTreeMap<String, String>) -> std::result::Result<Vec<ModelInfo>, String> {
@@ -282,6 +260,44 @@ impl HttpProvider {
     }
 }
 
+/// Parse the flat OpenAI-style `/models` body, including OpenRouter's
+/// per-model `reasoning.supported_efforts` metadata.
+fn parse_openai_models(value: &Value) -> std::result::Result<Vec<ModelInfo>, String> {
+    let array = value
+        .get("data")
+        .or_else(|| value.get("models"))
+        .and_then(Value::as_array)
+        .ok_or("response holds no model list")?;
+    let mut models = Vec::new();
+    for entry in array {
+        let Some(id) = entry
+            .get("id")
+            .or_else(|| entry.get("name"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let mut info = ModelInfo::new(id);
+        info.description = entry
+            .get("description")
+            .or_else(|| entry.get("display_name"))
+            .and_then(Value::as_str)
+            .map(String::from);
+        if let Some(efforts) = entry
+            .get("reasoning")
+            .and_then(|reasoning| reasoning.get("supported_efforts"))
+            .and_then(Value::as_array)
+        {
+            let values: Vec<&str> = efforts.iter().filter_map(Value::as_str).collect();
+            if !values.is_empty() {
+                info.efforts = crate::effort::EffortSet::from_iter(values.into_iter());
+            }
+        }
+        models.push(info);
+    }
+    Ok(models)
+}
+
 impl Provider for HttpProvider {
     fn id(&self) -> &str {
         &self.endpoint.id
@@ -305,7 +321,15 @@ impl Provider for HttpProvider {
         None
     }
 
-    fn list_efforts(&self, _model: &str) -> Vec<String> {
+    fn list_efforts(&self, model: &str) -> Vec<String> {
+        if let Some(info) = self
+            .cached_models()
+            .and_then(|models| models.into_iter().find(|info| info.id == model))
+        {
+            if info.efforts.known && !info.efforts.values.is_empty() {
+                return info.efforts.values;
+            }
+        }
         self.endpoint.efforts.clone()
     }
 
@@ -423,5 +447,64 @@ struct ObserverTick<'a> {
 impl<'a> Tick for ObserverTick<'a> {
     fn tick(&mut self) -> bool {
         self.observer.tick()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn openrouter_endpoint() -> ResolvedEndpoint {
+        ResolvedEndpoint {
+            id: "openrouter".into(),
+            display_name: "OpenRouter".into(),
+            api: Api::ChatCompletions,
+            base_url: "https://openrouter.ai/api/v1".into(),
+            api_key: None,
+            local: false,
+            default_model: None,
+            efforts: ["minimal", "low", "medium", "high", "xhigh", "max"]
+                .iter()
+                .map(|e| e.to_string())
+                .collect(),
+            chat: ChatDialect::default(),
+            messages: MessagesDialect::default(),
+            extra_headers: None,
+            extra_body: None,
+            metadata_api: MetadataApi::OpenAi,
+        }
+    }
+
+    #[test]
+    fn openrouter_models_use_supported_efforts_when_present() {
+        let value = serde_json::json!({
+            "data": [
+                {
+                    "id": "google/gemini-3.5-flash",
+                    "reasoning": {"supported_efforts": ["high", "medium", "low", "minimal"]}
+                },
+                {"id": "openrouter/auto"}
+            ]
+        });
+        let models = parse_openai_models(&value).unwrap();
+        assert_eq!(
+            models[0].efforts.values,
+            vec!["high", "medium", "low", "minimal"]
+        );
+        assert!(!models[1].efforts.known);
+
+        let provider = HttpProvider::new(
+            openrouter_endpoint(),
+            HttpTransport::new(crate::transport::RetryPolicy::default()),
+        );
+        *provider.models.lock().unwrap() = Some(models);
+        assert_eq!(
+            provider.list_efforts("google/gemini-3.5-flash"),
+            vec!["high", "medium", "low", "minimal"]
+        );
+        assert_eq!(
+            provider.list_efforts("openrouter/auto"),
+            vec!["minimal", "low", "medium", "high", "xhigh", "max"]
+        );
     }
 }

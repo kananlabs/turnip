@@ -91,6 +91,7 @@ pub static DEFS: &[DefSpec] = &[
         extra_headers: Some(
             r#"{"X-Title": "turnip", "HTTP-Referer": "https://github.com/kananlabs/turnip"}"#,
         ),
+        efforts: &["minimal", "low", "medium", "high", "xhigh", "max"],
         ..def("openrouter", "OpenRouter", Api::ChatCompletions, Some("https://openrouter.ai/api/v1"), Some("OPENROUTER_API_KEY"))
     },
     DefSpec {
@@ -467,5 +468,28 @@ pub fn transport_from_config(config: &Config) -> HttpTransport {
             .str("transcript")
             .map(std::path::PathBuf::from),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn openrouter_advertises_reasoning_efforts() {
+        let mut config = Config::default();
+        config.set_run("effort", Some("high"));
+        let descriptor = find(&config, "openrouter").unwrap();
+        let transport = transport_from_config(&config);
+        let provider = build(&config, &descriptor, transport).unwrap();
+        assert_eq!(
+            provider.list_efforts("openai/gpt-5"),
+            vec!["minimal", "low", "medium", "high", "xhigh", "max"]
+        );
+        assert_eq!(
+            crate::agent::resolve_effort(provider.as_ref(), &config, Some("openai/gpt-5"))
+                .as_deref(),
+            Some("high")
+        );
+    }
 }
 
