@@ -267,14 +267,14 @@ pub const SETTINGS: &[Setting] = &[
         "path.allow",
         "TURNIP_PATH_ALLOW",
         None,
-        "Comma-separated path globs the file tools may access; empty allows all paths.",
+        "Comma-separated path globs the file tools (read/edit/write) may access; empty allows all paths. Bash is unrestricted; this is not a sandbox.",
         Kind::String,
     ),
     setting(
         "path.deny",
         "TURNIP_PATH_DENY",
         None,
-        "Comma-separated path globs the file tools must not access.",
+        "Comma-separated path globs the file tools (read/edit/write) must not access. Bash is unrestricted; this is not a sandbox.",
         Kind::String,
     ),
     Setting {

@@ -262,6 +262,76 @@ fn path_matches(pattern: &str, path: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
+/// Resolve every existing symlink component of `path`, appending any missing
+/// tail components so policy checks also cover files that do not exist yet.
+fn canonical_target(path: &Path) -> PathBuf {
+    fn resolve(path: &Path, depth: usize) -> PathBuf {
+        if depth > 40 {
+            return normalize_path(path);
+        }
+        if let Ok(canonical) = std::fs::canonicalize(path) {
+            return canonical;
+        }
+        if let Ok(metadata) = std::fs::symlink_metadata(path) {
+            if metadata.file_type().is_symlink() {
+                if let Ok(target) = std::fs::read_link(path) {
+                    let target = if target.is_absolute() {
+                        target
+                    } else {
+                        path.parent().unwrap_or(Path::new("")).join(target)
+                    };
+                    return resolve(&target, depth + 1);
+                }
+            }
+        }
+        let mut missing = Vec::new();
+        let mut probe = path.to_path_buf();
+        loop {
+            if let Ok(mut base) = std::fs::canonicalize(&probe) {
+                for part in missing.iter().rev() {
+                    base.push(part);
+                }
+                return base;
+            }
+            let Some(name) = probe.file_name().map(|name| name.to_os_string()) else {
+                return normalize_path(path);
+            };
+            missing.push(name);
+            let Some(parent) = probe.parent().map(Path::to_path_buf) else {
+                return normalize_path(path);
+            };
+            if parent == probe {
+                return normalize_path(path);
+            }
+            probe = parent;
+        }
+    }
+    resolve(&normalize_path(path), 0)
+}
+
+/// Canonicalize the non-glob prefix of a policy pattern so patterns rooted at
+/// symlinked directories describe the same target as the paths they govern.
+fn canonical_pattern(pattern: &str) -> String {
+    if let Some(cut) = pattern.find(['*', '?']) {
+        let head = &pattern[..cut];
+        if let Some(slash) = head.rfind('/') {
+            let prefix = &head[..slash];
+            if prefix.is_empty() {
+                return pattern.to_string();
+            }
+            let mut canonical = canonical_target(Path::new(prefix))
+                .to_string_lossy()
+                .replace('\\', "/");
+            canonical.push_str(&pattern[slash..]);
+            return canonical;
+        }
+        return pattern.to_string();
+    }
+    canonical_target(Path::new(pattern))
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
 /// Enforce the configured `path.allow` / `path.deny` policy for a file tool.
 pub(crate) fn check_path(
     env: &ToolEnv,
@@ -269,19 +339,36 @@ pub(crate) fn check_path(
     display: &str,
 ) -> Result<(), String> {
     let normalized = normalize_path(resolved);
+    let canonical = canonical_target(&normalized);
     let path = normalized.to_string_lossy().replace('\\', "/");
+    let target = canonical.to_string_lossy().replace('\\', "/");
     if let Some(allow) = env.config.str("path.allow") {
         let patterns = pattern_paths(env, &allow);
-        if !patterns.is_empty() && !patterns.iter().any(|p| path_matches(p, &path)) {
-            return Err(format!(
-                "denied: {display} does not match any path.allow pattern"
-            ));
+        if !patterns.is_empty() {
+            let canonical_patterns: Vec<String> =
+                patterns.iter().map(|pattern| canonical_pattern(pattern)).collect();
+            let allowed = patterns.iter().any(|pattern| path_matches(pattern, &path))
+                && canonical_patterns
+                    .iter()
+                    .any(|pattern| path_matches(pattern, &target));
+            if !allowed {
+                return Err(format!(
+                    "denied: {display} does not match any path.allow pattern"
+                ));
+            }
         }
     }
     if let Some(deny) = env.config.str("path.deny") {
-        if let Some(pattern) = pattern_paths(env, &deny)
-            .into_iter()
-            .find(|pattern| path_matches(pattern, &path))
+        let patterns = pattern_paths(env, &deny);
+        let check = |patterns: Vec<String>, path: &str| {
+            patterns
+                .into_iter()
+                .find(|pattern| path_matches(pattern, path))
+        };
+        let canonical_patterns: Vec<String> =
+            patterns.iter().map(|pattern| canonical_pattern(pattern)).collect();
+        if let Some(pattern) = check(patterns, &path)
+            .or_else(|| check(canonical_patterns, &target))
         {
             return Err(format!(
                 "denied: {display} matches path.deny pattern '{pattern}'"
@@ -383,5 +470,62 @@ mod tests {
         assert!(check_path(&env, &allowed, "src/main.rs").is_ok());
         let outside = resolve_path(&env, "README.md");
         assert!(check_path(&env, &outside, "README.md").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn path_policy_follows_direct_and_parent_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!(
+            "turnip-test-symlink-policy-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let cwd = root.join("workspace");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "secret").unwrap();
+        symlink(outside.join("secret.txt"), cwd.join("link.txt")).unwrap();
+        symlink(&outside, cwd.join("linkdir")).unwrap();
+
+        let mut config = Config::default();
+        config.set_run(
+            "path.allow",
+            Some(&format!("{}/**", cwd.to_string_lossy())),
+        );
+        let env = ToolEnv {
+            cwd: cwd.clone(),
+            config,
+        };
+        for relative in ["link.txt", "linkdir/secret.txt", "linkdir/new.txt"] {
+            let path = resolve_path(&env, relative);
+            let display = display_path(&env, &path);
+            assert!(
+                check_path(&env, &path, &display).is_err(),
+                "{relative} escaped path.allow"
+            );
+        }
+        let inside = resolve_path(&env, "inside.txt");
+        assert!(check_path(&env, &inside, "inside.txt").is_ok());
+
+        let mut config = Config::default();
+        config.set_run(
+            "path.deny",
+            Some(&format!("{}/**", outside.to_string_lossy())),
+        );
+        let env = ToolEnv {
+            cwd: cwd.clone(),
+            config,
+        };
+        for relative in ["link.txt", "linkdir/secret.txt", "linkdir/new.txt"] {
+            let path = resolve_path(&env, relative);
+            let display = display_path(&env, &path);
+            assert!(
+                check_path(&env, &path, &display).is_err(),
+                "{relative} matched path.deny through a symlink"
+            );
+        }
+        std::fs::remove_dir_all(&root).ok();
     }
 }

@@ -34,6 +34,10 @@ this directory, `--resume PATH` to pick one, or `--fork PATH` to start a copy.
 In the REPL, `/fork` lets you pick a past turn to branch from; `/fork N` forks
 after turn N.
 
+`path.allow` and `path.deny` constrain the file tools (`read`, `edit`, `write`)
+after following symlinks. The `bash` tool is unrestricted by this policy and
+can access anything your user can; the file policy is not a sandbox.
+
 ## Development
 
 [`turnip-core`](crates/turnip-core/) handles providers, tools, and sessions.
