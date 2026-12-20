@@ -24,6 +24,12 @@ pub const PROMPT: &str = "› ";
 /// How often the tick loop polls terminal events.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(30);
 
+/// Synchronized update markers (DEC mode 2026). Terminals that do not
+/// support them ignore the sequences; supporting terminals hold their
+/// screen update until the closing marker.
+const SYNC_BEGIN: &[u8] = b"\x1b[?2026h";
+const SYNC_END: &[u8] = b"\x1b[?2026l";
+
 /// A styled terminal line: plain UTF-8 with SGR attributes applied by the
 /// renderer, kept simple so lines stay cheap to compare and print.
 #[derive(Debug, Clone, PartialEq)]
@@ -118,27 +124,50 @@ impl Terminal {
             .unwrap_or((80, 24))
     }
 
-    /// Commit finished content. The caller repaints the live region next.
-    pub fn push_lines(&mut self, lines: &[StyledLine]) -> io::Result<usize> {
+    /// Commit finished scrollback lines and repaint the live region as one
+    /// synchronized frame. Empty `committed` leaves scrollback untouched.
+    pub fn draw(
+        &mut self,
+        committed: &[StyledLine],
+        live: &[StyledLine],
+    ) -> io::Result<()> {
+        self.draw_impl(committed, live, None)
+    }
+
+    fn draw_impl(
+        &mut self,
+        committed: &[StyledLine],
+        live: &[StyledLine],
+        cursor: Option<(u16, u16)>,
+    ) -> io::Result<()> {
+        let (width, height) = self.size();
+        let stdout = io::stdout();
+        let mut out = io::BufWriter::new(stdout.lock());
+        out.write_all(SYNC_BEGIN)?;
         self.region
-            .push(&mut io::stdout().lock(), lines, self.size().0)?;
+            .frame(&mut out, committed, live, (width, height))?;
+        if let Some((row, column)) = cursor {
+            self.region
+                .cursor(&mut out, row as usize, column as usize, width)?;
+        }
+        out.write_all(SYNC_END)?;
+        out.flush()
+    }
+
+    /// Commit finished content and leave the live region empty.
+    pub fn push_lines(&mut self, lines: &[StyledLine]) -> io::Result<usize> {
+        self.draw(lines, &[])?;
         Ok(lines.len())
     }
 
-    /// Replace the live region, bounded by physical screen rows.
-    pub fn render_region(&mut self, lines: &[StyledLine]) -> io::Result<()> {
-        self.region
-            .render(&mut io::stdout().lock(), lines, self.size())
-    }
-
-    /// Place the cursor relative to the region's top, not its last position.
-    pub fn cursor_in_region(&mut self, row: u16, column: u16) -> io::Result<()> {
-        self.region.cursor(
-            &mut io::stdout().lock(),
-            row as usize,
-            column as usize,
-            self.size().0,
-        )
+    /// Replace the live region and place the cursor within it atomically.
+    pub fn render_region_at(
+        &mut self,
+        lines: &[StyledLine],
+        row: u16,
+        column: u16,
+    ) -> io::Result<()> {
+        self.draw_impl(&[], lines, Some((row, column)))
     }
 
     pub fn clear(&mut self) -> io::Result<()> {

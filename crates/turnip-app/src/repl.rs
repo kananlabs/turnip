@@ -17,6 +17,11 @@ use crate::bootstrap::{recording_enabled, App};
 use crate::term::{markdown, picker, LineEditor, LineStyle, StyledLine, Terminal, PROMPT};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/// Minimum interval between stream-driven repaints.
+const STREAM_FRAME: Duration = Duration::from_millis(30);
+/// Spinner frame interval.
+const SPINNER_INTERVAL_MS: u128 = 90;
+const REASONING_TAIL_LINES: usize = 4;
 
 /// The stream channels that write to the scrollback during a turn. Blocks
 /// of different kinds are separated by exactly one blank line, whatever
@@ -51,13 +56,16 @@ pub struct Repl {
 struct RenderState {
     stream_text: String,
     flushed_chars: usize,
+    /// Active reasoning block; rendered as a live tail and committed once at
+    /// a turn/tool/message boundary.
     reasoning_text: String,
-    reasoning_flushed: usize,
     tool: Option<ToolView>,
     status_note: Option<String>,
     turn_started: Instant,
     turn_usage: Option<StreamUsage>,
+    /// Last spinner frame painted.
     spinner: usize,
+    dirty: bool,
     interrupted: bool,
     last_render: Option<Instant>,
     /// Channel of the block that wrote to the scrollback last, and whether
@@ -78,12 +86,12 @@ impl RenderState {
             stream_text: String::new(),
             flushed_chars: 0,
             reasoning_text: String::new(),
-            reasoning_flushed: 0,
             tool: None,
             status_note: None,
             turn_started: Instant::now(),
             turn_usage: None,
             spinner: 0,
+            dirty: true,
             interrupted: false,
             last_render: None,
             last_channel: None,
@@ -95,10 +103,11 @@ impl RenderState {
         self.stream_text.clear();
         self.flushed_chars = 0;
         self.reasoning_text.clear();
-        self.reasoning_flushed = 0;
         self.tool = None;
         self.status_note = None;
         self.turn_usage = None;
+        self.spinner = 0;
+        self.dirty = true;
         self.interrupted = false;
         self.turn_started = Instant::now();
         self.last_render = None;
@@ -318,6 +327,7 @@ impl Repl {
                 queued_prompt,
                 markdown,
                 show_reasoning,
+                pending: Vec::new(),
             };
             let outcome = agent::run_user_turn(
                 session,
@@ -369,8 +379,9 @@ impl Repl {
         if height > 1 {
             lines.push(self.footer_line(width));
         }
-        let _ = self.terminal.render_region(&lines);
-        let _ = self.terminal.cursor_in_region(row as u16, column as u16);
+        let _ = self
+            .terminal
+            .render_region_at(&lines, row as u16, column as u16);
     }
 
     fn footer_line(&self, width: usize) -> StyledLine {
@@ -857,6 +868,7 @@ impl Repl {
                 queued_prompt,
                 markdown,
                 show_reasoning,
+                pending: Vec::new(),
             };
             compact::run(
                 session,
@@ -1257,6 +1269,8 @@ struct TurnRenderer<'a> {
     queued_prompt: &'a mut Option<String>,
     markdown: bool,
     show_reasoning: bool,
+    /// Scrollback lines waiting to be committed atomically with the next frame.
+    pending: Vec<StyledLine>,
 }
 
 impl<'a> TurnRenderer<'a> {
@@ -1278,36 +1292,25 @@ impl<'a> TurnRenderer<'a> {
             }
             self.state.flushed_chars += committed;
         }
-        // Reasoning lines flush the same way, as a dimmed italic aside.
-        if self.state.reasoning_text.len() > self.state.reasoning_flushed {
-            let complete = self.state.reasoning_text.rsplit('\n').count();
-            if self.state.reasoning_text.ends_with('\n') || complete > 1 {
-                let safe = self
-                    .state
-                    .reasoning_text
-                    .char_indices()
-                    .rev()
-                    .find(|(_index, ch)| *ch == '\n')
-                    .map(|(index, _)| index + 1)
-                    .unwrap_or(self.state.reasoning_text.len());
-                if safe > self.state.reasoning_flushed {
-                    let chunk =
-                        self.state.reasoning_text[self.state.reasoning_flushed..safe].to_string();
-                    let aside = LineStyle {
-                        dim: true,
-                        italic: true,
-                        ..Default::default()
-                    };
-                    let lines: Vec<StyledLine> = chunk
-                        .split('\n')
-                        .filter(|line| !line.is_empty())
-                        .map(|line| StyledLine::styled(line.to_string(), aside))
-                        .collect();
-                    self.commit_block(Channel::Reasoning, lines);
-                    self.state.reasoning_flushed = safe;
-                }
-            }
+    }
+
+    /// Commit the active reasoning block to the scrollback as one block.
+    fn commit_reasoning(&mut self) {
+        let text = std::mem::take(&mut self.state.reasoning_text);
+        if !self.show_reasoning || text.trim().is_empty() {
+            return;
         }
+        let aside = LineStyle {
+            dim: true,
+            italic: true,
+            ..Default::default()
+        };
+        let trimmed = text.trim_matches('\n');
+        let lines: Vec<StyledLine> = trimmed
+            .lines()
+            .map(|line| StyledLine::styled(line.to_string(), aside))
+            .collect();
+        self.commit_block(Channel::Reasoning, lines);
     }
 
     /// Render a chunk of assistant text into lines for the scrollback.
@@ -1404,14 +1407,12 @@ impl<'a> TurnRenderer<'a> {
         if lines.is_empty() {
             return;
         }
-        let _ = self.terminal.push_lines(&lines);
+        self.pending.extend(lines);
+        self.state.dirty = true;
     }
 
-    /// Compose and draw the live region for the current state.
-    fn render(&mut self) {
-        self.flush_stream();
-        let width = self.terminal_width();
-        let (_, height) = self.terminal.size();
+    /// Compose the live region for the current state.
+    fn compose_region(&mut self, width: usize, height: usize) -> Vec<StyledLine> {
         let mut lines = Vec::new();
 
         // Assistant tail (unflushed stream text).
@@ -1425,18 +1426,26 @@ impl<'a> TurnRenderer<'a> {
                 }
             }
         }
-        // Open reasoning buffer.
-        if self.show_reasoning {
-            let pending = &self.state.reasoning_text
-                [self.state.reasoning_flushed.min(self.state.reasoning_text.len())..];
-            if !pending.is_empty() {
+        // Active reasoning tail, dimmed and italic; the full block is
+        // committed once reasoning ends.
+        if self.show_reasoning && !self.state.reasoning_text.is_empty() {
+            let aside = LineStyle {
+                dim: true,
+                italic: true,
+                ..Default::default()
+            };
+            let tail: Vec<&str> = self
+                .state
+                .reasoning_text
+                .lines()
+                .filter(|line| !line.is_empty())
+                .rev()
+                .take(REASONING_TAIL_LINES)
+                .collect();
+            for line in tail.into_iter().rev() {
                 lines.push(StyledLine::styled(
-                    pending.lines().last().unwrap_or("").to_string(),
-                    LineStyle {
-                        dim: true,
-                        italic: true,
-                        ..Default::default()
-                    },
+                    turnip_core::text::truncate_columns(line, width),
+                    aside,
                 ));
             }
         }
@@ -1479,17 +1488,47 @@ impl<'a> TurnRenderer<'a> {
                 LineStyle { dim: true, ..Default::default() },
             ));
         }
+        lines
+    }
 
-        // The terminal clips overflow after wrapping, in physical rows.
-        let _ = self.terminal.render_region(&lines);
+    fn draw_frame(&mut self, region: Vec<StyledLine>) {
+        let committed = std::mem::take(&mut self.pending);
+        let _ = self.terminal.draw(&committed, &region);
+        self.state.dirty = false;
+        self.state.last_render = Some(Instant::now());
+    }
+
+    fn paint(&mut self) {
+        self.flush_stream();
+        let width = self.terminal_width();
+        let (_, height) = self.terminal.size();
+        let region = self.compose_region(width, height);
+        self.draw_frame(region);
+    }
+
+    fn paint_now(&mut self) {
+        self.paint();
+    }
+
+    fn paint_if_due(&mut self) {
+        if !self.state.dirty {
+            return;
+        }
+        let due = self
+            .state
+            .last_render
+            .is_none_or(|last| last.elapsed() >= STREAM_FRAME);
+        if due {
+            self.paint();
+        }
     }
 
     fn status_line(&mut self) -> StyledLine {
-        let elapsed = turnip_core::text::format_elapsed(
-            self.state.turn_started.elapsed().as_millis() as i64,
-        );
-        self.state.spinner = (self.state.spinner + 1) % SPINNER.len();
-        let frame = SPINNER[self.state.spinner];
+        let millis = self.state.turn_started.elapsed().as_millis();
+        let elapsed = turnip_core::text::format_elapsed(millis as i64);
+        let frame_index = (millis / SPINNER_INTERVAL_MS) as usize % SPINNER.len();
+        self.state.spinner = frame_index;
+        let frame = SPINNER[frame_index];
         let mut text = format!("{frame} {elapsed}");
         if let Some(note) = &self.state.status_note {
             text.push_str(&format!(" · {note}"));
@@ -1522,6 +1561,7 @@ impl<'a> TurnRenderer<'a> {
                         self.signal.abort();
                         return false;
                     }
+                    self.state.dirty = true;
                     if key.code == crossterm::event::KeyCode::Enter
                         && !key.modifiers.contains(crossterm::event::KeyModifiers::ALT)
                     {
@@ -1533,8 +1573,11 @@ impl<'a> TurnRenderer<'a> {
                     }
                     let _ = self.editor.handle_key(&key, self.terminal);
                 }
-                crate::term::TermEvent::Paste(text) => self.editor.insert_str(&text),
-                crate::term::TermEvent::Resize => {}
+                crate::term::TermEvent::Paste(text) => {
+                    self.editor.insert_str(&text);
+                    self.state.dirty = true;
+                }
+                crate::term::TermEvent::Resize => self.state.dirty = true,
             }
         }
         true
@@ -1554,26 +1597,12 @@ impl<'a> TurnRenderer<'a> {
             self.commit_block(Channel::Assistant, lines);
             self.state.flushed_chars = self.state.stream_text.len();
         }
-        if self.show_reasoning && self.state.reasoning_flushed < self.state.reasoning_text.len() {
-            let remainder = self.state.reasoning_text[self.state.reasoning_flushed..].to_string();
-            let aside = LineStyle {
-                dim: true,
-                italic: true,
-                ..Default::default()
-            };
-            let lines: Vec<StyledLine> = remainder
-                .lines()
-                .filter(|line| !line.is_empty())
-                .map(|line| StyledLine::styled(line.to_string(), aside))
-                .collect();
-            self.commit_block(Channel::Reasoning, lines);
-            self.state.reasoning_flushed = self.state.reasoning_text.len();
-        }
+        self.commit_reasoning();
         // A tool still open (interrupted mid-run) closes its block too.
         if let Some(tool) = self.state.tool.take() {
             self.commit_tool_view(&tool, "");
         }
-        let _ = self.terminal.render_region(&[StyledLine::plain("")]);
+        self.draw_frame(Vec::new());
         outcome
     }
 }
@@ -1582,14 +1611,20 @@ impl<'a> TurnHooks for TurnRenderer<'a> {
     fn on_event(&mut self, event: &StreamEvent) -> bool {
         match event {
             StreamEvent::TextDelta { text } => {
-                self.state.stream_text.push_str(text);
+                if !text.is_empty() {
+                    if !self.state.reasoning_text.is_empty() {
+                        self.commit_reasoning();
+                    }
+                    self.state.stream_text.push_str(text);
+                    self.state.dirty = true;
+                }
             }
             StreamEvent::ReasoningDelta { text, .. } => {
                 if self.show_reasoning {
                     self.state
                         .reasoning_text
                         .push_str(text.as_deref().unwrap_or("…"));
-                    self.state.reasoning_text.push('\n');
+                    self.state.dirty = true;
                 }
             }
             StreamEvent::Retry {
@@ -1601,28 +1636,36 @@ impl<'a> TurnHooks for TurnRenderer<'a> {
                 self.state.status_note = Some(format!(
                     "retrying {attempt}/{max_attempts} in {delay_ms} ms (HTTP {http_status})"
                 ));
+                self.state.dirty = true;
             }
             StreamEvent::Done { usage, .. } => {
                 self.state.turn_usage = Some(*usage);
                 self.state.status_note = None;
+                self.state.dirty = true;
             }
             StreamEvent::Error { .. } | StreamEvent::ToolCallStart { .. } => {}
             StreamEvent::ToolCallDelta { .. } | StreamEvent::ToolCallEnd { .. } => {}
             StreamEvent::ReasoningItem { .. } | StreamEvent::Progress { .. } => {}
         }
-        self.render();
-        self.pump()
+        if !self.pump() {
+            return false;
+        }
+        self.paint_if_due();
+        true
     }
 
     fn on_tool_start(&mut self, call: &agent::PendingCallView) -> bool {
-        // Flush the assistant text so the tool line sits below it.
+        // Finish the assistant stream and any active reasoning block before
+        // the tool line appears below them.
         self.flush_stream();
+        self.commit_reasoning();
         self.state.tool = Some(ToolView {
             name: call.name.clone(),
             argument: tool_argument_display(&call.name, &call.arguments),
             output: String::new(),
         });
-        self.render();
+        self.state.dirty = true;
+        self.paint_now();
         self.pump()
     }
 
@@ -1637,12 +1680,14 @@ impl<'a> TurnHooks for TurnRenderer<'a> {
                 }
                 tool.output.drain(..start);
             }
+            self.state.dirty = true;
         }
     }
 
     fn on_tool_note(&mut self, text: &str) {
         if let Some(tool) = &mut self.state.tool {
             tool.output.push_str(text);
+            self.state.dirty = true;
         }
     }
 
@@ -1650,6 +1695,9 @@ impl<'a> TurnHooks for TurnRenderer<'a> {
         if let Some(tool) = self.state.tool.take() {
             self.commit_tool_view(&tool, output);
         }
+        self.state.dirty = true;
+        // Commit the finished tool box and repaint the region in one frame.
+        self.paint_now();
         let _ = call;
     }
 
@@ -1658,14 +1706,21 @@ impl<'a> TurnHooks for TurnRenderer<'a> {
             return false;
         }
         // Animate at a human pace, not per poll.
-        let now = Instant::now();
-        let due = self
-            .state
-            .last_render
-            .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(90));
-        if due {
-            self.state.last_render = Some(now);
-            self.render();
+        let millis = self.state.turn_started.elapsed().as_millis();
+        let frame_index = (millis / SPINNER_INTERVAL_MS) as usize % SPINNER.len();
+        if frame_index != self.state.spinner {
+            self.state.dirty = true;
+        }
+        if self.state.dirty {
+            let due = self
+                .state
+                .last_render
+                .is_none_or(|last| last.elapsed() >= STREAM_FRAME);
+            if due {
+                self.paint();
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+            }
         } else {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -1682,6 +1737,8 @@ impl<'a> TurnHooks for TurnRenderer<'a> {
             note,
             LineStyle { dim: true, ..Default::default() },
         )]);
+        self.state.dirty = true;
+        self.paint_now();
     }
 }
 

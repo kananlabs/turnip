@@ -11,6 +11,9 @@ use super::StyledLine;
 pub(super) struct Region {
     rows: usize,
     cursor_row: usize,
+    /// Rows currently painted in the live region, used for incremental updates.
+    painted: Vec<StyledLine>,
+    painted_width: usize,
 }
 
 /// Hard-wrap without changing spaces (input and code must retain them).
@@ -68,11 +71,16 @@ impl Region {
 
     pub fn clear(&mut self, out: &mut impl Write) -> io::Result<()> {
         self.top(out)?;
-        queue!(out, terminal::Clear(terminal::ClearType::FromCursorDown))?;
+        if self.rows > 0 || !self.painted.is_empty() {
+            queue!(out, terminal::Clear(terminal::ClearType::FromCursorDown))?;
+        }
         self.rows = 0;
+        self.painted.clear();
+        self.painted_width = 0;
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn push(
         &mut self,
         out: &mut impl Write,
@@ -87,17 +95,36 @@ impl Region {
             out.write_all(line.render().as_bytes())?;
             out.write_all(b"\r\n")?;
         }
-        out.flush()
+        Ok(())
     }
 
-    pub fn render(
+    /// Commit finished scrollback lines and repaint the live region as one
+    /// frame, so the terminal never sees an erased live region in between.
+    pub fn frame(
         &mut self,
         out: &mut impl Write,
-        lines: &[StyledLine],
+        committed: &[StyledLine],
+        live: &[StyledLine],
         (width, height): (usize, usize),
     ) -> io::Result<()> {
-        let rows = screen_lines(lines, width.max(1));
-        let visible = &rows[rows.len().saturating_sub(height.max(1))..];
+        if !committed.is_empty() {
+            self.clear(out)?;
+            for line in screen_lines(committed, width.max(1)) {
+                out.write_all(line.render().as_bytes())?;
+                out.write_all(b"\r\n")?;
+            }
+        }
+        self.render(out, live, (width, height))
+    }
+
+    /// Rewrite every visible row. Used initially, after a width change, and
+    /// when the region grows past the rows previously painted.
+    fn repaint_all(
+        &mut self,
+        out: &mut impl Write,
+        visible: &[StyledLine],
+        width: usize,
+    ) -> io::Result<()> {
         self.clear(out)?;
         for (index, line) in visible.iter().enumerate() {
             if index > 0 {
@@ -106,9 +133,53 @@ impl Region {
             out.write_all(line.render().as_bytes())?;
         }
         self.rows = visible.len();
+        self.painted = visible.to_vec();
+        self.painted_width = width;
         self.cursor_row = self.rows.saturating_sub(1);
+        self.top(out)
+    }
+
+    pub fn render(
+        &mut self,
+        out: &mut impl Write,
+        lines: &[StyledLine],
+        (width, height): (usize, usize),
+    ) -> io::Result<()> {
+        let width = width.max(1);
+        let rows = screen_lines(lines, width);
+        let visible = &rows[rows.len().saturating_sub(height.max(1))..];
+
+        // Growing past the previous painted rows, or a resize, can scroll the
+        // screen. Fall back to the full repaint path there; steady updates
+        // stay within the existing region and only rewrite changed rows.
+        if width != self.painted_width || visible.len() > self.painted.len() {
+            return self.repaint_all(out, visible, width);
+        }
+
         self.top(out)?;
-        out.flush()
+        let mut current_row = 0usize;
+        for index in 0..self.painted.len() {
+            let next = visible.get(index);
+            let old = &self.painted[index];
+            let changed = next.is_some_and(|line| line != old);
+            let removed = next.is_none();
+            if !changed && !removed {
+                continue;
+            }
+            if index > current_row {
+                queue!(out, cursor::MoveDown((index - current_row) as u16))?;
+                current_row = index;
+            }
+            queue!(out, cursor::MoveToColumn(0))?;
+            queue!(out, terminal::Clear(terminal::ClearType::UntilNewLine))?;
+            if let Some(line) = next {
+                out.write_all(line.render().as_bytes())?;
+            }
+        }
+        self.rows = visible.len();
+        self.painted = visible.to_vec();
+        self.cursor_row = current_row;
+        self.top(out)
     }
 
     pub fn cursor(
@@ -127,7 +198,7 @@ impl Region {
             out,
             cursor::MoveToColumn(column.min(width.saturating_sub(1)) as u16)
         )?;
-        out.flush()
+        Ok(())
     }
 
     pub fn finish(&mut self, out: &mut impl Write) -> io::Result<()> {
@@ -164,6 +235,10 @@ mod tests {
         fn flush(&mut self) {
             self.parser.process(&self.bytes);
             self.bytes.clear();
+        }
+
+        fn process(&mut self, bytes: &[u8]) {
+            self.parser.process(bytes);
         }
 
         fn render(&mut self, lines: &[StyledLine]) {
@@ -324,6 +399,50 @@ mod tests {
             screen.render(&lines);
             assert_eq!(screen.contents(), "ccccc\nddddd\nlast");
         }
+    }
+
+    #[test]
+    fn steady_repaint_only_rewrites_changed_rows() {
+        let mut screen = Screen::new(20, 8);
+        screen.render(&[
+            StyledLine::plain("status a"),
+            StyledLine::plain("> hi"),
+        ]);
+        let mut bytes = Vec::new();
+        screen
+            .region
+            .render(
+                &mut bytes,
+                &[StyledLine::plain("status b"), StyledLine::plain("> hi")],
+                screen.size,
+            )
+            .unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("status b"));
+        assert!(!text.contains("> hi"));
+        assert!(!text.contains("\x1b[J"));
+        screen.process(&bytes);
+        assert_eq!(screen.contents(), "status b\n> hi");
+    }
+
+    #[test]
+    fn frame_commits_and_repaints_together() {
+        let mut screen = Screen::new(20, 8);
+        screen.render(&[StyledLine::plain("old status")]);
+        let mut bytes = Vec::new();
+        screen
+            .region
+            .frame(
+                &mut bytes,
+                &[StyledLine::plain("tool result")],
+                &[StyledLine::plain("new status"), StyledLine::plain("> ")],
+                screen.size,
+            )
+            .unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert_eq!(text.matches("\x1b[J").count(), 1);
+        screen.process(&bytes);
+        assert_eq!(screen.contents(), "tool result\nnew status\n> ");
     }
 
     #[test]

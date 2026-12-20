@@ -149,8 +149,7 @@ pub fn pick_selected(
                 },
             ));
         }
-        terminal.render_region(&lines)?;
-        terminal.cursor_in_region(filter_row as u16, (1 + columns) as u16)?;
+        terminal.render_region_at(&lines, filter_row as u16, (1 + columns) as u16)?;
 
         // Input loop.
         let event = loop {
