@@ -177,6 +177,10 @@ fn round_trip_loop(
             return TurnOutcome::Done;
         }
         execute_calls(session, tools, hooks, signal, calls, image_input);
+        if signal.is_aborted() {
+            session.mark_interrupt();
+            return TurnOutcome::Interrupted;
+        }
 
         if max_turns > 0 && round >= max_turns {
             return TurnOutcome::MaxTurns;

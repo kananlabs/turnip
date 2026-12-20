@@ -26,7 +26,7 @@ impl MockServer {
         let handle = thread::spawn(move || {
             while !thread_stop.load(Ordering::SeqCst) {
                 match listener.accept() {
-                    Ok((stream, _)) => handle_request(stream, &thread_requests),
+                    Ok((stream, _)) => handle_request(stream, &thread_requests, &thread_stop),
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5));
                     }
@@ -65,6 +65,7 @@ impl Drop for MockServer {
 fn handle_request(
     mut stream: TcpStream,
     requests: &Arc<Mutex<Vec<(String, serde_json::Value)>>>,
+    stop: &Arc<AtomicBool>,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let mut buffer = Vec::new();
@@ -106,21 +107,34 @@ fn handle_request(
         &buffer[header_end..buffer.len().min(header_end + length)],
     )
     .unwrap_or(serde_json::Value::Null);
+    let hang = body.to_string().contains("hang");
     requests.lock().unwrap().push((path, body));
 
-    let stream_body = concat!(
+    let first = concat!(
         "data: {\"id\":\"x\",\"model\":\"mock\",\"choices\":[{\"index\":0,",
-        "\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\n",
+        "\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}]}\n\n",
+    );
+    let rest = concat!(
         "data: {\"id\":\"x\",\"model\":\"mock\",\"choices\":[{\"index\":0,",
         "\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
         "data: [DONE]\n\n",
     );
     let response = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        stream_body.len(),
-        stream_body
+        first.len() + rest.len(),
+        first
     );
     let _ = stream.write_all(response.as_bytes());
+    let _ = stream.flush();
+    if hang {
+        for _ in 0..500 {
+            if stop.load(Ordering::SeqCst) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    let _ = stream.write_all(rest.as_bytes());
 }
 
 struct Fixture {
@@ -221,16 +235,20 @@ impl Fixture {
         }
     }
 
-    fn run(&self, args: &[&str]) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_turnip"))
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_turnip"));
+        command
             .args(args)
             .current_dir(&self.cwd)
             .env("HOME", &self.root)
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("XDG_CONFIG_HOME", &self.config_home)
-            .env("XDG_STATE_HOME", &self.state_home)
-            .output()
-            .unwrap()
+            .env("XDG_STATE_HOME", &self.state_home);
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> std::process::Output {
+        self.command(args).output().unwrap()
     }
 }
 
@@ -278,6 +296,49 @@ fn continue_restores_recorded_provider_and_model() {
     assert_eq!(alpha.len(), 1, "alpha requests: {alpha:?}; beta: {beta:?}");
     assert!(beta.is_empty(), "beta unexpectedly received {beta:?}");
     assert_eq!(alpha[0].1["model"], "alpha-model");
+}
+
+#[cfg(unix)]
+#[test]
+fn oneshot_sigint_interrupts_turn() {
+    use std::process::Stdio;
+    use std::time::Instant;
+
+    let fixture = Fixture::new();
+    let mut child = fixture
+        .command(&[
+            "--provider",
+            "alpha",
+            "--model",
+            "alpha-model",
+            "--no-session",
+            "-p",
+            "hang",
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while fixture.alpha.chat_requests().is_empty() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!fixture.alpha.chat_requests().is_empty(), "request never reached mock");
+    unsafe {
+        libc::kill(child.id() as i32, libc::SIGINT);
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert_eq!(status.code(), Some(130), "status: {status:?}");
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            panic!("turnip did not exit after SIGINT");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]

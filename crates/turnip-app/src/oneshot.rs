@@ -3,6 +3,7 @@
 //! piping. `--json` prints the conversation as JSONL records instead.
 
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use turnip_core::agent::{self, TurnHooks, TurnOutcome};
 use turnip_core::item::usage_totals;
@@ -16,10 +17,61 @@ use crate::bootstrap::{recording_enabled, App};
 /// JSON mode keeps stdout to records only.
 struct OneshotHooks {
     json: bool,
+    signal: AbortSignal,
+}
+
+static SIGINT_RECEIVED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(unix)]
+extern "C" fn handle_sigint(_signal: libc::c_int) {
+    SIGINT_RECEIVED.store(true, Ordering::SeqCst);
+}
+
+#[cfg(unix)]
+struct SigintGuard {
+    previous: libc::sighandler_t,
+}
+
+#[cfg(unix)]
+impl SigintGuard {
+    fn install() -> SigintGuard {
+        let previous = unsafe {
+            libc::signal(
+                libc::SIGINT,
+                handle_sigint as *const () as libc::sighandler_t,
+            )
+        };
+        SigintGuard { previous }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for SigintGuard {
+    fn drop(&mut self) {
+        if self.previous != libc::SIG_ERR {
+            unsafe {
+                libc::signal(libc::SIGINT, self.previous);
+            }
+        }
+    }
+}
+
+impl OneshotHooks {
+    fn check_interrupt(&mut self) -> bool {
+        if SIGINT_RECEIVED.load(Ordering::SeqCst) {
+            self.signal.abort();
+            true
+        } else {
+            false
+        }
+    }
 }
 
 impl TurnHooks for OneshotHooks {
     fn on_event(&mut self, event: &StreamEvent) -> bool {
+        if self.check_interrupt() {
+            return false;
+        }
         match event {
             StreamEvent::TextDelta { text } if !self.json => {
                 let mut stdout = std::io::stdout();
@@ -48,7 +100,7 @@ impl TurnHooks for OneshotHooks {
     }
 
     fn tick(&mut self) -> bool {
-        true
+        !self.check_interrupt()
     }
 }
 
@@ -69,8 +121,14 @@ pub fn run(app: &mut App, prompt: String) -> i32 {
     }
     let items_baseline = session.items.len();
     session.add_user(prompt);
-    let mut hooks = OneshotHooks { json: app.json };
+    SIGINT_RECEIVED.store(false, Ordering::SeqCst);
     let signal = AbortSignal::new();
+    let mut hooks = OneshotHooks {
+        json: app.json,
+        signal: signal.clone(),
+    };
+    #[cfg(unix)]
+    let _sigint_guard = SigintGuard::install();
     let outcome = agent::run_user_turn(
         &mut session,
         provider.as_ref(),

@@ -19,3 +19,6 @@ uuid = "1.29.0"
 
 [dev-dependencies]
 vt100 = "0.16"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
