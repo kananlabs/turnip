@@ -212,6 +212,17 @@ class TuiTests(unittest.TestCase):
             app.send(b"/quit\r")
             app.exit()
 
+    def test_thinking_trace_is_visible_by_default(self):
+        with App(self.url, 40, 12) as app:
+            app.until("› ".encode())
+            app.send(b"hello\r")
+            output = app.until(b"Done.")
+            self.assertIn("✻ Thinking".encode(), output)
+            self.assertIn(b"pondering the tool result", output)
+            app.idle()
+            app.send(b"/quit\r")
+            app.exit()
+
     def test_interrupt_then_next_prompt_completes(self):
         with App(self.url, 40, 12) as app:
             app.until("› ".encode())

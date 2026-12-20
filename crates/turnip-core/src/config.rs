@@ -159,7 +159,7 @@ pub const SETTINGS: &[Setting] = &[
     setting(
         "show_reasoning",
         "TURNIP_SHOW_REASONING",
-        Some("off"),
+        Some("on"),
         "Show model reasoning while it streams (on|off).",
         Kind::Bool,
     ),

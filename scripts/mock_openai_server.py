@@ -104,6 +104,7 @@ class Handler(BaseHTTPRequestHandler):
             emit(sse_chunk(usage=usage))
             emit("data: [DONE]\n\n")
         else:
+            emit(sse_chunk({"reasoning_content": "pondering the tool result"}))
             for text in ["The tool said: ", "hello-from-tool", ". Done."]:
                 emit(sse_chunk({"content": text}))
             emit(sse_chunk(delta={}, finish="stop"))
@@ -203,6 +204,11 @@ class Handler(BaseHTTPRequestHandler):
             })
         else:
             emit({"type": "response.created", "response": {"id": "resp_2", "model": "mock-1"}})
+            emit({
+                "type": "response.reasoning_summary_text.delta",
+                "output_index": 0,
+                "delta": "pondering the tool result",
+            })
             emit({
                 "type": "response.output_item.added",
                 "output_index": 0,

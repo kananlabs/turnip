@@ -250,7 +250,7 @@ impl Repl {
             queued_prompt: None,
             quit: false,
             markdown: app.config.bool_or("markdown", true),
-            show_reasoning: app.config.bool_or("show_reasoning", false),
+            show_reasoning: app.config.bool_or("show_reasoning", true),
         };
 
         // Resolve the model through a picker when still unset.
@@ -552,7 +552,7 @@ impl Repl {
         match key {
             "markdown" => self.markdown = self.config.bool_or("markdown", true),
             "show_reasoning" => {
-                self.show_reasoning = self.config.bool_or("show_reasoning", false)
+                self.show_reasoning = self.config.bool_or("show_reasoning", true)
             }
             "system_prompt" | "system_prompt_append" | "no_agents_md" => {
                 self.session
