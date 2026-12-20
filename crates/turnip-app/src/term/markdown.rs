@@ -181,7 +181,7 @@ fn push_code_block(lines: &mut Vec<StyledLine>, code: &[String], lang: &str, wid
     ));
 }
 
-/// Inline constructs: `code`, **bold**, *italic*, and [links](url).
+/// Inline constructs: `code`, **bold**, *italic*, and \[links\](url).
 fn render_inline(text: &str) -> String {
     let mut out = String::new();
     let chars: Vec<char> = text.chars().collect();

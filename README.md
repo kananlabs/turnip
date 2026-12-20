@@ -1,6 +1,6 @@
 # turnip
 
-turnip is a terminal coding assistant and a Rust port of [hax](reference/hax/).
+turnip is a terminal coding assistant and a Rust port of hax.
 It reads and edits files, runs shell commands, and prints replies and tool
 output to your terminal's scrollback without taking over the screen.
 
