@@ -515,5 +515,18 @@ mod tests {
             provider.list_efforts("openrouter/auto"),
             vec!["minimal", "low", "medium", "high", "xhigh", "max"]
         );
+
+        let mut config = crate::config::Config::default();
+        config.set_run("effort", Some("xhigh"));
+        assert_eq!(
+            crate::agent::resolve_effort(&provider, &config, Some("google/gemini-3.5-flash")),
+            None
+        );
+        config.set_run("effort", Some("minimal"));
+        assert_eq!(
+            crate::agent::resolve_effort(&provider, &config, Some("google/gemini-3.5-flash"))
+                .as_deref(),
+            Some("minimal")
+        );
     }
 }

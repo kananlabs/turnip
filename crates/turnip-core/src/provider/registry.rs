@@ -534,5 +534,10 @@ mod tests {
                 .as_deref(),
             Some("high")
         );
+        config.set_run("effort", Some("none"));
+        assert_eq!(
+            crate::agent::resolve_effort(provider.as_ref(), &config, Some("openai/gpt-5")),
+            None
+        );
     }
 }

@@ -106,16 +106,10 @@ impl App {
             let resolved_effort = app.provider.as_ref().and_then(|provider| {
                 turnip_core::agent::resolve_effort(provider.as_ref(), &app.config, model.as_deref())
             });
-            if let Some(requested) = requested_effort.as_deref() {
-                match resolved_effort.as_deref() {
-                    Some(level) if level != requested => {
-                        eprintln!("warning: effort '{requested}' is not accepted; using '{level}'")
-                    }
-                    None => eprintln!(
-                        "warning: effort '{requested}' is not accepted by this provider/model"
-                    ),
-                    _ => {}
-                }
+            if let Some(requested) = requested_effort.as_deref()
+                && resolved_effort.is_none()
+            {
+                eprintln!("warning: effort '{requested}' is not accepted by this provider/model");
             }
             if !app.model_discovered {
                 let _ = app.config.persist_selection(

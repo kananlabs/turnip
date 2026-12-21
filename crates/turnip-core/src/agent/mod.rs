@@ -99,18 +99,20 @@ impl AgentSession {
         self.provider_label = provider.display_name().to_string();
         if switched || self.model.is_none() {
             self.model = provider.default_model();
-            self.effort = resolve_effort(provider, config, self.model.as_deref());
         }
+        self.effort = resolve_effort(provider, config, self.model.as_deref());
         self.model_label = self
             .model
             .as_deref()
             .map(|model| provider.model_label(model));
     }
 
-    /// Change the active model and derive its display label.
-    pub fn set_model(&mut self, provider: &dyn Provider, model: Option<String>) {
+    /// Change the active model, derive its display label, and keep effort only
+    /// when the new model accepts the configured value.
+    pub fn set_model(&mut self, provider: &dyn Provider, config: &Config, model: Option<String>) {
         self.model_label = model.as_deref().map(|m| provider.model_label(m));
         self.model = model;
+        self.effort = resolve_effort(provider, config, self.model.as_deref());
     }
 
     /// Rebuild the system prompt after prompt-related configuration changes.
@@ -348,16 +350,10 @@ pub fn resolve_effort(
 ) -> Option<String> {
     let requested = config.str("effort");
     let accepted = model.map(|m| provider.list_efforts(m)).unwrap_or_default();
+    let set = crate::effort::EffortSet::from_values(accepted.iter().map(String::as_str));
     match requested {
-        Some(requested) => {
-            if accepted.is_empty() {
-                None
-            } else {
-                let set =
-                    crate::effort::EffortSet::from_values(accepted.iter().map(String::as_str));
-                set.clamp(&requested).map(String::from)
-            }
-        }
+        Some(requested) if set.has(&requested) => Some(requested),
+        Some(_) => None,
         None => provider.default_effort(),
     }
 }

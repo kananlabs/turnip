@@ -599,10 +599,12 @@ impl Repl {
 
     fn set_model(&mut self, model: Option<String>) {
         self.session
-            .set_model(self.provider.as_ref(), model.clone());
+            .set_model(self.provider.as_ref(), &self.config, model.clone());
         if let Some(model) = &model {
             self.config.set_run("model", Some(model));
         }
+        self.config
+            .set_run("effort", self.session.effort.as_deref());
         let _ = self.config.persist_selection(
             &self.session.provider_id,
             model.as_deref(),
@@ -859,19 +861,16 @@ impl Repl {
             self.set_effort(None);
         } else if levels.is_empty() {
             self.push_note("this provider takes no reasoning effort");
+        } else if levels.iter().any(|level| level == rest) {
+            self.set_effort(Some(rest.to_string()));
         } else {
-            let set =
-                turnip_core::effort::EffortSet::from_values(levels.iter().map(String::as_str));
-            match set.clamp(rest) {
-                Some(level) => self.set_effort(Some(level.to_string())),
-                None => self.push_line(StyledLine::styled(
-                    format!("unknown effort '{rest}' — accepted: {}", levels.join(", ")),
-                    LineStyle {
-                        error: true,
-                        ..Default::default()
-                    },
-                )),
-            }
+            self.push_line(StyledLine::styled(
+                format!("unknown effort '{rest}' — accepted: {}", levels.join(", ")),
+                LineStyle {
+                    error: true,
+                    ..Default::default()
+                },
+            ));
         }
     }
 
@@ -1089,7 +1088,12 @@ impl Repl {
         if let Some(model) = meta.model.clone() {
             self.set_model(Some(model));
         }
-        self.session.effort = meta.effort.clone();
+        let model = self.session.model.clone().unwrap_or_default();
+        let levels = self.provider.list_efforts(&model);
+        self.session.effort = meta
+            .effort
+            .clone()
+            .filter(|effort| levels.iter().any(|level| level == effort));
         self.config
             .set_run("effort", self.session.effort.as_deref());
         self.session.session_id = meta.id.clone();
