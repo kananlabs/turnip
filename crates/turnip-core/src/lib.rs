@@ -40,6 +40,7 @@ pub mod model;
 mod private;
 pub mod provider;
 pub mod session;
+pub mod sidecar;
 pub mod text;
 pub mod tools;
 pub mod transport;

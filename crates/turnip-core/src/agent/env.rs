@@ -64,6 +64,12 @@ pub fn build_system_prompt(config: &Config, cwd: &Path) -> String {
         }
     }
 
+    let sidecars = crate::sidecar::resolve_enabled(config);
+    if !sidecars.available.is_empty() {
+        prompt.push_str("\n\n");
+        prompt.push_str(&crate::sidecar::prompt_section(&sidecars.available));
+    }
+
     if let Some(appendix) = config.str("system_prompt_append") {
         match expand_prompt_file(config, &appendix) {
             Ok(text) if !text.is_empty() => prompt.push_str(&format!("\n\n{text}")),

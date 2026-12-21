@@ -59,6 +59,9 @@ impl App {
             eprintln!("warning: {warning}");
         }
         config.warnings.clear();
+        for warning in turnip_core::sidecar::resolve_enabled(&config).warnings {
+            eprintln!("warning: {warning}");
+        }
 
         // Run overrides from the command line.
         if let Some(value) = &selection.provider {

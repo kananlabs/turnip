@@ -150,6 +150,13 @@ pub const SETTINGS: &[Setting] = &[
         Kind::Bool,
     ),
     setting(
+        "sidecars_setup_done",
+        "TURNIP_SIDECARS_SETUP_DONE",
+        None,
+        "Whether first-run sidecar setup has completed (on|off).",
+        Kind::Bool,
+    ),
+    setting(
         "markdown",
         "TURNIP_MARKDOWN",
         Some("on"),
@@ -545,6 +552,10 @@ fn validate_map_values(map: &Map<String, Value>, source: &str, warnings: &mut Ve
             } else {
                 format!("{prefix}.{name}")
             };
+            if key == "sidecars" {
+                validate_sidecar_list(value, &key, source, warnings);
+                continue;
+            }
             match value {
                 Value::Null => {}
                 Value::Object(child) if key == "providers" || key.starts_with("providers.") => {
@@ -569,6 +580,32 @@ fn validate_map_values(map: &Map<String, Value>, source: &str, warnings: &mut Ve
         }
     }
     walk(map, "", source, warnings);
+}
+
+fn validate_sidecar_list(value: &Value, key: &str, source: &str, warnings: &mut Vec<String>) {
+    let Value::Array(items) = value else {
+        warnings.push(format!("{source}: '{key}' must be an array of sidecar ids"));
+        return;
+    };
+    let mut seen: Vec<&str> = Vec::new();
+    for item in items {
+        let Some(id) = item.as_str() else {
+            warnings.push(format!(
+                "{source}: '{key}' entries must be sidecar id strings"
+            ));
+            continue;
+        };
+        if !crate::sidecar::is_known(id) {
+            warnings.push(format!(
+                "{source}: unknown sidecar '{id}' — available: {}",
+                crate::sidecar::catalog_ids().join(", ")
+            ));
+        } else if seen.contains(&id) {
+            warnings.push(format!("{source}: duplicate sidecar '{id}'"));
+        } else {
+            seen.push(id);
+        }
+    }
 }
 
 fn validate_env_values(warnings: &mut Vec<String>) {
@@ -867,6 +904,20 @@ impl Config {
             .unwrap_or(default)
     }
 
+    /// Read a JSON string array from config.json.
+    pub fn list(&self, key: &str) -> Option<Vec<String>> {
+        let Value::Array(items) = lookup_nested(&self.file, key)? else {
+            return None;
+        };
+        Some(
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect(),
+        )
+    }
+
     /// Immediate member names at `key` across both file tiers.
     pub fn object_keys(&self, key: &str) -> Vec<String> {
         let mut keys = Vec::new();
@@ -905,6 +956,25 @@ impl Config {
             ));
         }
         set_nested(&mut self.file, key, value);
+        write_json(&self.file_path, &Value::Object(self.file.clone()))?;
+        Ok(())
+    }
+
+    /// Atomically persist a JSON string array in config.json.
+    pub fn persist_list(&mut self, key: &str, values: &[String]) -> Result<()> {
+        if !self.file_ok {
+            return Err(CoreError::message(
+                "config.json could not be parsed; refusing to overwrite it",
+            ));
+        }
+        let array = Value::Array(
+            values
+                .iter()
+                .cloned()
+                .map(Value::String)
+                .collect::<Vec<_>>(),
+        );
+        set_nested_value(&mut self.file, key, Some(array));
         write_json(&self.file_path, &Value::Object(self.file.clone()))?;
         Ok(())
     }
@@ -961,6 +1031,14 @@ fn set_tier(tier: &mut BTreeMap<String, String>, key: &str, value: Option<&str>)
 
 /// Insert or remove a dotted key inside a nested JSON document.
 fn set_nested(map: &mut Map<String, Value>, key: &str, value: Option<&str>) {
+    set_nested_value(
+        map,
+        key,
+        value.map(|value| Value::String(value.to_string())),
+    );
+}
+
+fn set_nested_value(map: &mut Map<String, Value>, key: &str, value: Option<Value>) {
     let mut segments: Vec<&str> = key.split('.').collect();
     let leaf = segments.pop().expect("key is nonempty");
     let mut node: &mut Map<String, Value> = map;
@@ -975,7 +1053,7 @@ fn set_nested(map: &mut Map<String, Value>, key: &str, value: Option<&str>) {
     }
     match value {
         Some(value) => {
-            node.insert(leaf.to_string(), Value::String(value.to_string()));
+            node.insert(leaf.to_string(), value);
         }
         None => {
             node.remove(leaf);
@@ -1094,6 +1172,29 @@ mod tests {
         assert!(validate_setting("bash.timeout", "soon").is_err());
         assert!(validate_setting("max_turns", "0").is_ok());
         assert!(validate_setting("max_turns", "-1").is_err());
+    }
+
+    #[test]
+    fn sidecar_lists_are_validated() {
+        let mut config = Config::default();
+        config.file.insert(
+            "sidecars".into(),
+            serde_json::json!(["mcp"]),
+        );
+        let mut warnings = Vec::new();
+        validate_map_values(&config.file, "config.json", &mut warnings);
+        assert!(warnings.is_empty());
+        assert_eq!(config.list("sidecars"), Some(vec!["mcp".to_string()]));
+
+        config.file.insert(
+            "sidecars".into(),
+            serde_json::json!(["nope", "mcp", "mcp"]),
+        );
+        let mut warnings = Vec::new();
+        validate_map_values(&config.file, "config.json", &mut warnings);
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings[0].contains("unknown sidecar 'nope'"));
+        assert!(warnings[1].contains("duplicate sidecar 'mcp'"));
     }
 
     #[test]

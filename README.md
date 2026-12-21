@@ -41,8 +41,20 @@ can access anything your user can; the file policy is not a sandbox.
 ## Sidecar tools
 
 `turnip-mcp` is a standalone stdio MCP client that turnip can invoke through
-its existing `bash` tool. Configure servers in
-`~/.config/turnip/mcp.json` (or pass `--config` / set `TURNIP_MCP_CONFIG`):
+its existing `bash` tool. Sidecars are first-party binaries installed next to
+the `turnip` executable; turnip never scans `PATH`. On first interactive start
+turnip offers installed first-party sidecars, and `turnip sidecars setup`
+re-runs that selection later. Selections live as explicit ids in
+`~/.config/turnip/config.json`:
+
+```json
+{
+  "sidecars": ["mcp"]
+}
+```
+
+Configure MCP servers in `~/.config/turnip/mcp.json` (or pass `--config` /
+set `TURNIP_MCP_CONFIG`):
 
 ```json
 {

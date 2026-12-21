@@ -1,6 +1,6 @@
 //! A small interactive list picker with substring filtering, used for
-//! models, providers, efforts, and sessions. Runs as a modal overlay inside
-//! the live region.
+//! models, providers, efforts, sessions, and sidecar setup. Runs as a modal
+//! overlay inside the live region.
 
 use std::io;
 
@@ -50,6 +50,46 @@ pub fn pick_selected(
     initial_filter: &str,
     selected_id: Option<&str>,
 ) -> io::Result<Option<String>> {
+    pick_internal(
+        terminal,
+        title,
+        items,
+        initial_filter,
+        selected_id,
+        None,
+        false,
+    )
+    .map(|selected| selected.and_then(|mut ids| ids.pop()))
+}
+
+/// Multi-select picker: Space toggles the current row, Enter confirms all
+/// checked ids in item order, Escape cancels.
+pub fn pick_many(
+    terminal: &mut Terminal,
+    title: &str,
+    items: Vec<PickerItem>,
+    initial_selected: &[String],
+) -> io::Result<Option<Vec<String>>> {
+    pick_internal(
+        terminal,
+        title,
+        items,
+        "",
+        None,
+        Some(initial_selected),
+        true,
+    )
+}
+
+fn pick_internal(
+    terminal: &mut Terminal,
+    title: &str,
+    items: Vec<PickerItem>,
+    initial_filter: &str,
+    selected_id: Option<&str>,
+    initial_selected: Option<&[String]>,
+    multi: bool,
+) -> io::Result<Option<Vec<String>>> {
     if items.is_empty() {
         return Ok(None);
     }
@@ -62,6 +102,14 @@ pub fn pick_selected(
                 .position(|item| item.id == id)
         })
         .unwrap_or(0);
+    let mut checked: Vec<String> = match initial_selected {
+        Some(ids) => items
+            .iter()
+            .filter(|item| ids.contains(&item.id))
+            .map(|item| item.id.clone())
+            .collect(),
+        None => Vec::new(),
+    };
 
     loop {
         let visible: Vec<&PickerItem> = items.iter().filter(|i| matches(i, &filter)).collect();
@@ -76,11 +124,13 @@ pub fn pick_selected(
 
         let mut lines = Vec::new();
         if show_title {
+            let hint = if multi {
+                "Space: toggle, Enter: confirm, Esc: cancel"
+            } else {
+                "Enter: select, Esc: cancel"
+            };
             lines.push(StyledLine::styled(
-                turnip_core::text::truncate_columns(
-                    &format!("{title} (Enter: select, Esc: cancel)"),
-                    width,
-                ),
+                turnip_core::text::truncate_columns(&format!("{title} ({hint})"), width),
                 LineStyle {
                     bold: true,
                     ..Default::default()
@@ -111,7 +161,16 @@ pub fn pick_selected(
             .min(visible.len().saturating_sub(rows));
         for (index, item) in visible.iter().enumerate().skip(start).take(rows) {
             let marker = if index == cursor { "› " } else { "  " };
-            let mut text = format!("{marker}{}", item.label);
+            let checkbox = if multi {
+                if checked.contains(&item.id) {
+                    "[x] "
+                } else {
+                    "[ ] "
+                }
+            } else {
+                ""
+            };
+            let mut text = format!("{marker}{checkbox}{}", item.label);
             if let Some(detail) = &item.detail {
                 text.push_str(&format!("  {detail}"));
             }
@@ -140,6 +199,11 @@ pub fn pick_selected(
         } else {
             format!("{}/{}", visible.len(), items.len())
         };
+        let count_note = if multi {
+            format!("{} selected · {count_note}", checked.len())
+        } else {
+            count_note
+        };
         if show_count {
             lines.push(StyledLine::styled(
                 turnip_core::text::truncate_columns(&count_note, width),
@@ -156,8 +220,10 @@ pub fn pick_selected(
             match terminal.wait_event(std::time::Duration::from_millis(200))? {
                 Some(crate::term::TermEvent::Key(key)) => break Some(key),
                 Some(crate::term::TermEvent::Paste(text)) => {
-                    filter.push_str(&turnip_core::text::sanitize_str(&text).replace('\n', " "));
-                    cursor = 0;
+                    if !multi {
+                        filter.push_str(&turnip_core::text::sanitize_str(&text).replace('\n', " "));
+                        cursor = 0;
+                    }
                     break None;
                 }
                 Some(crate::term::TermEvent::Resize) => break None,
@@ -172,8 +238,25 @@ pub fn pick_selected(
                     return Ok(None);
                 }
                 KeyCode::Enter => {
+                    if multi {
+                        let selected = items
+                            .iter()
+                            .filter(|item| checked.contains(&item.id))
+                            .map(|item| item.id.clone())
+                            .collect();
+                        return Ok(Some(selected));
+                    }
                     if let Some(item) = visible.get(cursor) {
-                        return Ok(Some(item.id.clone()));
+                        return Ok(Some(vec![item.id.clone()]));
+                    }
+                }
+                KeyCode::Char(' ') if multi => {
+                    if let Some(item) = visible.get(cursor) {
+                        if let Some(index) = checked.iter().position(|id| id == &item.id) {
+                            checked.remove(index);
+                        } else {
+                            checked.push(item.id.clone());
+                        }
                     }
                 }
                 KeyCode::Up => {

@@ -236,6 +236,7 @@ impl Repl {
         if repl.session.model.is_none() {
             repl.pick_model()?;
         }
+        repl.maybe_setup_sidecars()?;
 
         // hax records every conversation: attach a fresh session log when
         // recording is on and nothing was resumed or forked. The file is
@@ -250,6 +251,20 @@ impl Repl {
             );
         }
         Ok(repl)
+    }
+
+    fn maybe_setup_sidecars(&mut self) -> Result<(), String> {
+        if !crate::sidecars::needs_setup(&self.config) {
+            return Ok(());
+        }
+        let outcome = crate::sidecars::run_setup(&mut self.terminal, &mut self.config)?;
+        for line in crate::sidecars::messages(&outcome) {
+            self.push_note(&line);
+        }
+        if outcome.saved {
+            self.session.rebuild_system_prompt(&self.config, &self.cwd);
+        }
+        Ok(())
     }
 
     pub fn run(mut self) -> i32 {
