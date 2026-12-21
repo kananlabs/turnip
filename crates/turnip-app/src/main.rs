@@ -3,7 +3,7 @@
 mod bootstrap;
 mod oneshot;
 mod repl;
-mod sidecars;
+mod settings_editor;
 mod term;
 
 use std::io::{self, Write};
@@ -14,17 +14,17 @@ use turnip_core::session;
 use bootstrap::{App, Selection};
 
 #[derive(Debug, Subcommand)]
-enum SidecarsCommand {
-    /// Choose which first-party sidecars are enabled
-    Setup,
+enum ConfigCommand {
+    /// Edit configuration settings in the terminal UI
+    Edit,
 }
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Configure first-party sidecar tools
-    Sidecars {
+    /// Edit configuration settings
+    Config {
         #[command(subcommand)]
-        command: SidecarsCommand,
+        command: Option<ConfigCommand>,
     },
     /// Log in to a subscription provider
     Login {
@@ -110,8 +110,8 @@ fn main() -> std::process::ExitCode {
             enterprise,
         }) => return login(provider, enterprise.as_deref()),
         Some(Command::Logout { provider }) => return logout(provider),
-        Some(Command::Sidecars { command }) => match command {
-            SidecarsCommand::Setup => return sidecars_setup(),
+        Some(Command::Config { command }) => match command {
+            Some(ConfigCommand::Edit) | None => return config_edit(),
         },
         None => {}
     }
@@ -210,8 +210,8 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-/// `turnip sidecars setup`: choose first-party sidecars from the sibling dir.
-fn sidecars_setup() -> std::process::ExitCode {
+/// `turnip config [edit]`: edit configuration settings in the TUI editor.
+fn config_edit() -> std::process::ExitCode {
     let mut config = turnip_core::Config::load();
     for warning in &config.warnings {
         eprintln!("warning: {warning}");
@@ -225,12 +225,16 @@ fn sidecars_setup() -> std::process::ExitCode {
                 return std::process::ExitCode::from(1);
             }
         };
-        sidecars::run_setup(&mut terminal, &mut config)
+        settings_editor::run(&mut terminal, &mut config)
     };
     match outcome {
         Ok(outcome) => {
-            for line in sidecars::messages(&outcome) {
-                println!("{line}");
+            if outcome.changed.is_empty() {
+                println!("no settings changed");
+            } else {
+                for key in outcome.changed {
+                    println!("saved: {key}");
+                }
             }
             std::process::ExitCode::SUCCESS
         }

@@ -8,6 +8,13 @@ use crossterm::event::{KeyCode, KeyModifiers};
 
 use super::{LineStyle, StyledLine, Terminal};
 
+/// Result of a single-select action picker.
+pub enum PickAction {
+    Selected(String),
+    Reset(String),
+    Cancelled,
+}
+
 /// One selectable row.
 pub struct PickerItem {
     /// The value returned on selection.
@@ -53,13 +60,47 @@ pub fn pick_selected(
     pick_internal(
         terminal,
         title,
+        None,
         items,
         initial_filter,
         selected_id,
         None,
         false,
+        false,
     )
-    .map(|selected| selected.and_then(|mut ids| ids.pop()))
+    .map(|outcome| match outcome {
+        InternalOutcome::Selected(mut ids) => ids.pop(),
+        InternalOutcome::Reset(_) | InternalOutcome::Cancelled => None,
+    })
+}
+
+/// Single-select picker that also reports Delete as a reset action.
+pub fn pick_action(
+    terminal: &mut Terminal,
+    title: &str,
+    hint: &str,
+    items: Vec<PickerItem>,
+    selected_id: Option<&str>,
+) -> io::Result<PickAction> {
+    pick_internal(
+        terminal,
+        title,
+        Some(hint),
+        items,
+        "",
+        selected_id,
+        None,
+        false,
+        true,
+    )
+    .map(|outcome| match outcome {
+        InternalOutcome::Selected(mut ids) => ids
+            .pop()
+            .map(PickAction::Selected)
+            .unwrap_or(PickAction::Cancelled),
+        InternalOutcome::Reset(key) => PickAction::Reset(key),
+        InternalOutcome::Cancelled => PickAction::Cancelled,
+    })
 }
 
 /// Multi-select picker: Space toggles the current row, Enter confirms all
@@ -73,25 +114,40 @@ pub fn pick_many(
     pick_internal(
         terminal,
         title,
+        None,
         items,
         "",
         None,
         Some(initial_selected),
         true,
+        false,
     )
+    .map(|outcome| match outcome {
+        InternalOutcome::Selected(ids) => Some(ids),
+        InternalOutcome::Reset(_) | InternalOutcome::Cancelled => None,
+    })
 }
 
+enum InternalOutcome {
+    Selected(Vec<String>),
+    Reset(String),
+    Cancelled,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn pick_internal(
     terminal: &mut Terminal,
     title: &str,
+    custom_hint: Option<&str>,
     items: Vec<PickerItem>,
     initial_filter: &str,
     selected_id: Option<&str>,
     initial_selected: Option<&[String]>,
     multi: bool,
-) -> io::Result<Option<Vec<String>>> {
+    allow_reset: bool,
+) -> io::Result<InternalOutcome> {
     if items.is_empty() {
-        return Ok(None);
+        return Ok(InternalOutcome::Cancelled);
     }
     let mut filter = initial_filter.to_string();
     let mut cursor = selected_id
@@ -124,11 +180,11 @@ fn pick_internal(
 
         let mut lines = Vec::new();
         if show_title {
-            let hint = if multi {
+            let hint = custom_hint.unwrap_or(if multi {
                 "Space: toggle, Enter: confirm, Esc: cancel"
             } else {
                 "Enter: select, Esc: cancel"
-            };
+            });
             lines.push(StyledLine::styled(
                 turnip_core::text::truncate_columns(&format!("{title} ({hint})"), width),
                 LineStyle {
@@ -233,9 +289,14 @@ fn pick_internal(
         match event {
             None => continue,
             Some(key) => match key.code {
-                KeyCode::Esc => return Ok(None),
+                KeyCode::Esc => return Ok(InternalOutcome::Cancelled),
+                KeyCode::Delete if allow_reset => {
+                    if let Some(item) = visible.get(cursor) {
+                        return Ok(InternalOutcome::Reset(item.id.clone()));
+                    }
+                }
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    return Ok(None);
+                    return Ok(InternalOutcome::Cancelled);
                 }
                 KeyCode::Enter => {
                     if multi {
@@ -244,10 +305,10 @@ fn pick_internal(
                             .filter(|item| checked.contains(&item.id))
                             .map(|item| item.id.clone())
                             .collect();
-                        return Ok(Some(selected));
+                        return Ok(InternalOutcome::Selected(selected));
                     }
                     if let Some(item) = visible.get(cursor) {
-                        return Ok(Some(vec![item.id.clone()]));
+                        return Ok(InternalOutcome::Selected(vec![item.id.clone()]));
                     }
                 }
                 KeyCode::Char(' ') if multi => {

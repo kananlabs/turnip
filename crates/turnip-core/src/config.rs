@@ -150,10 +150,10 @@ pub const SETTINGS: &[Setting] = &[
         Kind::Bool,
     ),
     setting(
-        "sidecars_setup_done",
-        "TURNIP_SIDECARS_SETUP_DONE",
+        "setup_done",
+        "TURNIP_SETUP_DONE",
         None,
-        "Whether first-run sidecar setup has completed (on|off).",
+        "Whether first-run settings setup has completed (on|off).",
         Kind::Bool,
     ),
     setting(
@@ -1177,19 +1177,17 @@ mod tests {
     #[test]
     fn sidecar_lists_are_validated() {
         let mut config = Config::default();
-        config.file.insert(
-            "sidecars".into(),
-            serde_json::json!(["mcp"]),
-        );
+        config
+            .file
+            .insert("sidecars".into(), serde_json::json!(["mcp"]));
         let mut warnings = Vec::new();
         validate_map_values(&config.file, "config.json", &mut warnings);
         assert!(warnings.is_empty());
         assert_eq!(config.list("sidecars"), Some(vec!["mcp".to_string()]));
 
-        config.file.insert(
-            "sidecars".into(),
-            serde_json::json!(["nope", "mcp", "mcp"]),
-        );
+        config
+            .file
+            .insert("sidecars".into(), serde_json::json!(["nope", "mcp", "mcp"]));
         let mut warnings = Vec::new();
         validate_map_values(&config.file, "config.json", &mut warnings);
         assert_eq!(warnings.len(), 2);

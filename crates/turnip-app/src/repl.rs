@@ -236,7 +236,7 @@ impl Repl {
         if repl.session.model.is_none() {
             repl.pick_model()?;
         }
-        repl.maybe_setup_sidecars()?;
+        repl.maybe_run_setup()?;
 
         // hax records every conversation: attach a fresh session log when
         // recording is on and nothing was resumed or forked. The file is
@@ -253,17 +253,17 @@ impl Repl {
         Ok(repl)
     }
 
-    fn maybe_setup_sidecars(&mut self) -> Result<(), String> {
-        if !crate::sidecars::needs_setup(&self.config) {
+    fn maybe_run_setup(&mut self) -> Result<(), String> {
+        if self.config.resolve("setup_done").is_some() {
             return Ok(());
         }
-        let outcome = crate::sidecars::run_setup(&mut self.terminal, &mut self.config)?;
-        for line in crate::sidecars::messages(&outcome) {
-            self.push_note(&line);
+        let outcome = crate::settings_editor::run(&mut self.terminal, &mut self.config)?;
+        if outcome.changed.is_empty() {
+            self.push_note("setup complete");
+        } else {
+            self.push_note(&format!("saved: {}", outcome.changed.join(", ")));
         }
-        if outcome.saved {
-            self.session.rebuild_system_prompt(&self.config, &self.cwd);
-        }
+        self.session.rebuild_system_prompt(&self.config, &self.cwd);
         Ok(())
     }
 
@@ -559,7 +559,7 @@ impl Repl {
         match key {
             "markdown" => self.markdown = self.config.bool_or("markdown", true),
             "show_reasoning" => self.show_reasoning = self.config.bool_or("show_reasoning", true),
-            "system_prompt" | "system_prompt_append" | "no_agents_md" => {
+            "system_prompt" | "system_prompt_append" | "no_agents_md" | "sidecars" => {
                 self.session.rebuild_system_prompt(&self.config, &self.cwd);
             }
             "tool_output_cap" | "bash.timeout" | "bash.timeout_max" | "bash.shell"
@@ -691,7 +691,10 @@ impl Repl {
             ),
             ("/usage", "session token and cost totals"),
             ("/session", "show the session file and its resume command"),
-            ("/config [key [value]]", "show or set a configuration value"),
+            (
+                "/config [edit|key [value]]",
+                "edit settings, or show/set a configuration value",
+            ),
             ("/clear", "clear the screen"),
             ("/quit", "exit"),
             ("", "submit an empty line to continue an interrupted turn"),
@@ -1302,6 +1305,28 @@ impl Repl {
     }
 
     fn cmd_config(&mut self, rest: &str) {
+        if rest.trim() == "edit" {
+            match crate::settings_editor::run(&mut self.terminal, &mut self.config) {
+                Ok(outcome) => {
+                    for key in &outcome.changed {
+                        self.apply_config_change(key);
+                    }
+                    if outcome.changed.is_empty() {
+                        self.push_note("configuration unchanged");
+                    } else {
+                        self.push_note(&format!("saved: {}", outcome.changed.join(", ")));
+                    }
+                }
+                Err(error) => self.push_line(StyledLine::styled(
+                    error,
+                    LineStyle {
+                        error: true,
+                        ..Default::default()
+                    },
+                )),
+            }
+            return;
+        }
         let (key, value) = parse_config_args(rest);
         match (key, value) {
             (None, _) => {
