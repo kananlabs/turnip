@@ -795,15 +795,7 @@ impl Repl {
             return;
         }
         if self.session.model.is_none() {
-            if self.provider.is_local()
-                && let Ok(models) = self.provider.list_models()
-                && let Some(first) = models.first()
-            {
-                self.set_model(Some(first.id.clone()));
-            }
-            if self.session.model.is_none() {
-                let _ = self.pick_model();
-            }
+            let _ = self.pick_model();
         }
         let _ = self.config.persist_selection(
             &self.session.provider_id,

@@ -34,9 +34,6 @@ pub struct App {
     pub session_log: Option<SessionLog>,
     /// Raw mode: no tools, only user content.
     pub raw: bool,
-    /// The model was discovered from live local-server state and must not be
-    /// persisted.
-    pub model_discovered: bool,
 }
 
 /// Command-line selection flags, applied as config run overrides.
@@ -93,13 +90,11 @@ impl App {
             meta: None,
             session_log: None,
             raw,
-            model_discovered: false,
         };
 
         app.select_provider()?;
         app.select_model();
-        // Remember the selection for the next run, unless the model came
-        // from transient server state (it must not be persisted).
+        // Remember the selection for the next run.
         if let Some(descriptor) = app.provider_descriptor.clone() {
             let model = app.config.str("model");
             let requested_effort = app.config.str("effort");
@@ -111,13 +106,11 @@ impl App {
             {
                 eprintln!("warning: effort '{requested}' is not accepted by this provider/model");
             }
-            if !app.model_discovered {
-                let _ = app.config.persist_selection(
-                    &descriptor.id,
-                    model.as_deref(),
-                    resolved_effort.as_deref(),
-                );
-            }
+            let _ = app.config.persist_selection(
+                &descriptor.id,
+                model.as_deref(),
+                resolved_effort.as_deref(),
+            );
         }
         Ok(app)
     }
@@ -159,8 +152,7 @@ impl App {
         Ok(())
     }
 
-    /// Resolve the model: configuration, then the provider default, then
-    /// live discovery for local servers.
+    /// Resolve the model from configuration or the provider's explicit default.
     fn select_model(&mut self) {
         if self.config.str("model").is_some() {
             return;
@@ -170,15 +162,6 @@ impl App {
         };
         if let Some(default) = provider.default_model() {
             self.config.set_run("model", Some(&default));
-            return;
-        }
-        if provider.is_local()
-            && let Ok(models) = provider.list_models()
-            && let Some(first) = models.first()
-        {
-            // Discovered from transient server state; do not persist.
-            self.config.set_run("model", Some(&first.id));
-            self.model_discovered = true;
         }
     }
 
@@ -393,7 +376,6 @@ mod tests {
             meta: None,
             session_log: None,
             raw: true,
-            model_discovered: false,
         };
         app.load_session(&source).unwrap();
         app.adopt_loaded();

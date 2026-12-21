@@ -33,7 +33,7 @@ pub fn run(
     if session.items.is_empty() {
         return Ok(false);
     }
-    let keep_recent = config.tokens_or("compact.keep_recent", 20_000).max(0) as usize;
+    let keep_recent = config.tokens_or("compact.keep_recent", 20_000) as usize;
     let items: Vec<Item> = session.context_items().to_vec();
     let Some(cut) = compaction_cut(&items, keep_recent) else {
         return Ok(false);

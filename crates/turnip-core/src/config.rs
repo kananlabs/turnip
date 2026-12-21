@@ -11,7 +11,7 @@
 //! clobber. Files live under the platform directories (`~/.config/turnip`,
 //! `~/.local/state/turnip` on Linux; `%APPDATA%\turnip`, `%LOCALAPPDATA%\turnip`
 //! on Windows). Nested keys are dotted paths (`bash.timeout`); the
-//! `providers.<id>.*` namespace is free-form and read by the provider registry.
+//! `providers.<id>.*` namespace holds known provider leaves read by the registry.
 //!
 //! This module has no global state: a [`Config`] is an owned value the
 //! application threads through, which keeps library embedding (e.g. Python
@@ -396,12 +396,11 @@ pub fn setting_find(key: &str) -> Option<&'static Setting> {
     SETTINGS.iter().find(|s| s.key == key)
 }
 
-/// Validate a `/config <key> <value>` assignment. The key must be a known
-/// setting, or live in the free-form `providers.*` namespace; the value must
-/// parse for the setting's kind.
+/// Validate a configuration key/value pair. Known settings parse for their
+/// kind; `providers.<id>.<leaf>` values parse for the provider leaf they name.
 pub fn validate_setting(key: &str, value: &str) -> Result<()> {
     if key.starts_with("providers.") {
-        return Ok(());
+        return validate_provider_setting(key, value);
     }
     let Some(setting) = setting_find(key) else {
         return Err(CoreError::message(format!(
@@ -412,7 +411,15 @@ pub fn validate_setting(key: &str, value: &str) -> Result<()> {
     match setting.kind {
         Kind::String => {}
         Kind::Int => {
-            if value.trim().parse::<i64>().is_err() {
+            let Ok(parsed) = value.trim().parse::<i64>() else {
+                return Err(invalid());
+            };
+            let in_range = match key {
+                "compact.threshold" => (1..=100).contains(&parsed),
+                "max_turns" | "session_retention_days" | "http.max_retries" => parsed >= 0,
+                _ => true,
+            };
+            if !in_range {
                 return Err(invalid());
             }
         }
@@ -449,6 +456,130 @@ pub fn validate_setting(key: &str, value: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn validate_provider_setting(key: &str, value: &str) -> Result<()> {
+    let rest = key.strip_prefix("providers.").unwrap_or_default();
+    let Some((id, leaf)) = rest.split_once('.') else {
+        return Err(CoreError::message(format!(
+            "unknown provider setting '{key}'"
+        )));
+    };
+    if id.is_empty() || leaf.is_empty() || leaf.contains('.') {
+        return Err(CoreError::message(format!(
+            "unknown provider setting '{key}'"
+        )));
+    }
+    let invalid = || CoreError::message(format!("'{value}' is not a valid value for '{key}'"));
+    match leaf {
+        "base_url" | "api_key" | "model" | "display_name" | "reasoning_roundtrip" => Ok(()),
+        "api" => {
+            if matches!(
+                value,
+                "chat"
+                    | "completions"
+                    | "openai-completions"
+                    | "messages"
+                    | "anthropic-messages"
+                    | "responses"
+                    | "openai-responses"
+            ) {
+                Ok(())
+            } else {
+                Err(invalid())
+            }
+        }
+        "metadata_api" => {
+            if matches!(value, "openai" | "anthropic") {
+                Ok(())
+            } else {
+                Err(invalid())
+            }
+        }
+        "port" => {
+            let port = value.trim().parse::<u16>().ok().filter(|port| *port > 0);
+            if port.is_some() {
+                Ok(())
+            } else {
+                Err(invalid())
+            }
+        }
+        "max_tokens" => {
+            let tokens = value
+                .trim()
+                .parse::<i64>()
+                .ok()
+                .filter(|tokens| *tokens > 0);
+            if tokens.is_some() {
+                Ok(())
+            } else {
+                Err(invalid())
+            }
+        }
+        "strict_signatures" | "reasoning_required" => {
+            if parse_bool(value).is_some() {
+                Ok(())
+            } else {
+                Err(invalid())
+            }
+        }
+        "extra_headers" => match serde_json::from_str::<Value>(value) {
+            Ok(Value::Object(map)) if map.values().all(Value::is_string) => Ok(()),
+            _ => Err(invalid()),
+        },
+        "extra_body" => match serde_json::from_str::<Value>(value) {
+            Ok(Value::Object(_)) => Ok(()),
+            _ => Err(invalid()),
+        },
+        _ => Err(CoreError::message(format!(
+            "unknown provider setting '{key}'"
+        ))),
+    }
+}
+
+fn validate_map_values(map: &Map<String, Value>, source: &str, warnings: &mut Vec<String>) {
+    fn walk(map: &Map<String, Value>, prefix: &str, source: &str, warnings: &mut Vec<String>) {
+        for (name, value) in map {
+            let key = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}.{name}")
+            };
+            match value {
+                Value::Null => {}
+                Value::Object(child) if key == "providers" || key.starts_with("providers.") => {
+                    walk(child, &key, source, warnings);
+                }
+                Value::Object(child) => {
+                    if setting_find(&key).is_some() {
+                        warnings.push(format!("{source}: '{key}' must be a scalar value"));
+                    } else {
+                        walk(child, &key, source, warnings);
+                    }
+                }
+                other => match scalar_string(other) {
+                    Some(text) => {
+                        if let Err(error) = validate_setting(&key, &text) {
+                            warnings.push(format!("{source}: {error}"));
+                        }
+                    }
+                    None => warnings.push(format!("{source}: '{key}' must be a scalar value")),
+                },
+            }
+        }
+    }
+    walk(map, "", source, warnings);
+}
+
+fn validate_env_values(warnings: &mut Vec<String>) {
+    for setting in SETTINGS {
+        if let Ok(value) = std::env::var(setting.env)
+            && !value.is_empty()
+            && let Err(error) = validate_setting(setting.key, &value)
+        {
+            warnings.push(format!("{}: {error}", setting.env));
+        }
+    }
 }
 
 /// Parse positive byte counts with case-insensitive binary k/m suffixes
@@ -600,7 +731,7 @@ impl Default for Config {
 
 impl Config {
     /// Load config.json and state.json from their platform paths. Missing
-    /// files are fine; unusable files record a warning and are skipped.
+    /// files are fine; unusable files or invalid values record warnings.
     pub fn load() -> Config {
         let mut config = Config::default();
         let file_path = config_dir().map(|d| d.join("config.json"));
@@ -608,7 +739,10 @@ impl Config {
         if let Some(path) = &file_path {
             config.file_path = path.clone();
             match read_json_object(path) {
-                Ok(map) => config.file = map,
+                Ok(map) => {
+                    validate_map_values(&map, &path.display().to_string(), &mut config.warnings);
+                    config.file = map;
+                }
                 Err(warning) => {
                     config.file_ok = false;
                     config.warnings.push(warning);
@@ -617,10 +751,15 @@ impl Config {
         }
         if let Some(path) = &state_path {
             config.state_path = path.clone();
-            if let Ok(map) = read_json_object(path) {
-                config.state = map;
+            match read_json_object(path) {
+                Ok(map) => {
+                    validate_map_values(&map, &path.display().to_string(), &mut config.warnings);
+                    config.state = map;
+                }
+                Err(warning) => config.warnings.push(warning),
             }
         }
+        validate_env_values(&mut config.warnings);
         config
     }
 
@@ -633,32 +772,34 @@ impl Config {
     fn resolve_tiers(&self, key: &str, include_run: bool) -> Option<(String, Source)> {
         let setting = setting_find(key);
         let keep_empty = setting.is_some_and(|s| s.keep_empty);
-        let meaningful = |value: &str| !value.is_empty() || keep_empty;
+        let usable = |key: &str, value: &str| {
+            (!value.is_empty() || keep_empty) && validate_setting(key, value).is_ok()
+        };
 
         if include_run
             && let Some(value) = self.run.get(key)
-            && meaningful(value)
+            && usable(key, value)
         {
             return Some((value.clone(), Source::Run));
         }
         if let Some(value) = self.conversation.get(key)
-            && meaningful(value)
+            && usable(key, value)
         {
             return Some((value.clone(), Source::Conversation));
         }
         if let Some(env) = setting.map(|s| s.env)
             && let Ok(value) = std::env::var(env)
-            && meaningful(&value)
+            && usable(key, &value)
         {
             return Some((value, Source::Env));
         }
         if let Some(value) = lookup_nested(&self.state, key).and_then(scalar_string)
-            && meaningful(&value)
+            && usable(key, &value)
         {
             return Some((value, Source::State));
         }
         if let Some(value) = lookup_nested(&self.file, key).and_then(scalar_string)
-            && meaningful(&value)
+            && usable(key, &value)
         {
             return Some((value, Source::File));
         }
@@ -716,8 +857,7 @@ impl Config {
     }
 
     pub fn size_or(&self, key: &str, default: u64) -> u64 {
-        let parsed = self.str(key).map(|v| parse_size(&v)).unwrap_or(0);
-        if parsed > 0 { parsed } else { default }
+        self.str(key).map(|v| parse_size(&v)).unwrap_or(default)
     }
 
     pub fn tokens_or(&self, key: &str, default: i64) -> i64 {
@@ -927,12 +1067,22 @@ mod tests {
 
     #[test]
     fn setting_validation() {
-        // Unknown keys are rejected; the providers namespace is free-form.
         assert!(validate_setting("bogus_key", "foo").is_err());
         assert!(validate_setting("providers.custom.base_url", "x").is_ok());
-        // Values must parse for the setting's kind.
+        assert!(validate_setting("providers.custom.api", "messages").is_ok());
+        assert!(validate_setting("providers.custom.api", "message").is_err());
+        assert!(validate_setting("providers.custom.port", "8080").is_ok());
+        assert!(validate_setting("providers.custom.port", "0").is_err());
+        assert!(validate_setting("providers.custom.max_tokens", "4096").is_ok());
+        assert!(validate_setting("providers.custom.max_tokens", "lots").is_err());
+        assert!(validate_setting("providers.custom.extra_headers", r#"{"X-Test":"ok"}"#).is_ok());
+        assert!(validate_setting("providers.custom.extra_headers", "nope").is_err());
+        assert!(validate_setting("providers.custom.extra_body", r#"{"temperature":0}"#).is_ok());
+        assert!(validate_setting("providers.custom.typo", "x").is_err());
         assert!(validate_setting("compact.threshold", "85").is_ok());
         assert!(validate_setting("compact.threshold", "banana").is_err());
+        assert!(validate_setting("compact.threshold", "0").is_err());
+        assert!(validate_setting("compact.threshold", "101").is_err());
         assert!(validate_setting("markdown", "on").is_ok());
         assert!(validate_setting("markdown", "maybe").is_err());
         assert!(validate_setting("sort_models", "auto").is_ok());
@@ -943,6 +1093,20 @@ mod tests {
         assert!(validate_setting("bash.timeout", "2m").is_ok());
         assert!(validate_setting("bash.timeout", "soon").is_err());
         assert!(validate_setting("max_turns", "0").is_ok());
+        assert!(validate_setting("max_turns", "-1").is_err());
+    }
+
+    #[test]
+    fn invalid_map_values_warn_and_are_skipped() {
+        let mut config = Config::default();
+        set_nested(&mut config.file, "compact.threshold", Some("banana"));
+        set_nested(&mut config.file, "providers.openai.api", Some("message"));
+        config.file.insert("model".into(), Value::Null);
+        let mut warnings = Vec::new();
+        validate_map_values(&config.file, "config.json", &mut warnings);
+        assert_eq!(warnings.len(), 2);
+        assert_eq!(config.str("compact.threshold").as_deref(), Some("85"));
+        assert_eq!(config.str("providers.openai.api"), None);
     }
 
     #[test]
@@ -997,6 +1161,7 @@ mod tests {
         config.set_run("compact.keep_recent", Some("0"));
         assert_eq!(config.tokens_or("compact.keep_recent", 20_000), 0);
         config.set_run("compact.keep_recent", Some("invalid"));
+        assert_eq!(config.source("compact.keep_recent"), Some(Source::Default));
         assert_eq!(config.tokens_or("compact.keep_recent", 20_000), 20_000);
     }
 

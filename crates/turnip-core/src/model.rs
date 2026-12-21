@@ -15,10 +15,10 @@ pub enum Capability {
 }
 
 impl Capability {
-    /// Unknown is treated as yes for image input because rejecting an image
-    /// is recoverable, while suppressing one silently loses content.
+    /// Only an explicit provider `Yes` permits a capability; unknown metadata
+    /// is not treated as permission.
     pub fn permits(self) -> bool {
-        !matches!(self, Capability::No)
+        matches!(self, Capability::Yes)
     }
 
     pub fn from_bool(value: bool) -> Self {
@@ -176,5 +176,12 @@ mod tests {
         let mut models = ["llama3:8b".to_string(), "gpt-5.2".to_string()];
         models.sort_by(|a, b| compare_model_ids(a, b));
         assert_eq!(models[0], "gpt-5.2");
+    }
+
+    #[test]
+    fn capability_requires_explicit_yes() {
+        assert!(Capability::Yes.permits());
+        assert!(!Capability::No.permits());
+        assert!(!Capability::Unknown.permits());
     }
 }

@@ -93,7 +93,7 @@ fn round_trip_loop(
     signal: &AbortSignal,
     model: &str,
 ) -> TurnOutcome {
-    let max_turns = config.int_or("max_turns", 0).max(0);
+    let max_turns = config.int_or("max_turns", 0);
     let mut round: i64 = 0;
     loop {
         // Compact automatically before a request that would overflow the
@@ -355,7 +355,7 @@ fn maybe_autocompact(
     let Some(model) = session.model.clone() else {
         return Ok(());
     };
-    let threshold = config.int_or("compact.threshold", 85).clamp(1, 100);
+    let threshold = config.int_or("compact.threshold", 85);
     let configured_window = config.tokens_or("context_limit", 0);
     let provider_window = provider
         .model_info(&model)

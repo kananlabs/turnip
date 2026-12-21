@@ -520,11 +520,9 @@ pub fn parse_copilot_catalog(value: &Value, base_url: &str) -> Vec<ModelInfo> {
             .and_then(Value::as_array)
         {
             let values: Vec<&str> = efforts.iter().filter_map(Value::as_str).collect();
-            if !values.is_empty() {
-                info.efforts = EffortSet::from_values(values.into_iter());
-            }
+            info.efforts = EffortSet::from_values(values.into_iter());
         }
-        if info.efforts.values.is_empty() {
+        if !info.efforts.known {
             match api {
                 Api::Messages => {
                     info.efforts = EffortSet::from_values(
@@ -800,7 +798,7 @@ impl Provider for CopilotProvider {
         if let Some(info) = self
             .cached_models()
             .and_then(|models| models.into_iter().find(|info| info.id == model))
-            && !info.efforts.values.is_empty()
+            && info.efforts.known
         {
             return info.efforts.values;
         }
@@ -1031,6 +1029,27 @@ mod tests {
             claude.efforts.values,
             vec!["minimal", "low", "medium", "high", "xhigh"]
         );
+    }
+
+    #[test]
+    fn catalog_explicit_empty_efforts_stay_empty() {
+        let value = json!({
+            "data": [{
+                "id": "claude-sonnet-4.6",
+                "model_picker_enabled": true,
+                "capabilities": {
+                    "supports": {
+                        "tool_calls": true,
+                        "vision": true,
+                        "reasoning_effort": []
+                    }
+                }
+            }]
+        });
+        let models = parse_copilot_catalog(&value, DEFAULT_BASE_URL);
+        assert_eq!(models.len(), 1);
+        assert!(models[0].efforts.known);
+        assert!(models[0].efforts.values.is_empty());
     }
 
     #[test]

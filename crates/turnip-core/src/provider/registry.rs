@@ -361,8 +361,10 @@ pub fn build(
                 .map(String::from)
                 .or_else(|| provider_leaf(config, id, "reasoning_roundtrip")),
             send_stream_options: spec.map(|s| s.send_stream_options).unwrap_or(true),
-            reasoning_required: spec.map(|s| s.reasoning_required).unwrap_or(false)
-                || provider_leaf(config, id, "reasoning_required").is_some_and(|v| v == "on"),
+            reasoning_required: provider_leaf(config, id, "reasoning_required")
+                .as_deref()
+                .and_then(parse_bool)
+                .unwrap_or_else(|| spec.map(|s| s.reasoning_required).unwrap_or(false)),
         },
         messages: MessagesDialect {
             max_tokens,
@@ -507,9 +509,9 @@ pub fn autoselect(
 /// Transport from configuration (`http.*` settings).
 pub fn transport_from_config(config: &Config) -> HttpTransport {
     HttpTransport::new(crate::transport::RetryPolicy {
-        max_retries: config.int_or("http.max_retries", 4).max(0) as u32,
-        retry_base_ms: config.duration_ms_or("http.retry_base", 1000).max(0) as u64,
-        idle_timeout_ms: config.duration_ms_or("http.idle_timeout", 600_000).max(0) as u64,
+        max_retries: config.int_or("http.max_retries", 4) as u32,
+        retry_base_ms: config.duration_ms_or("http.retry_base", 1000) as u64,
+        idle_timeout_ms: config.duration_ms_or("http.idle_timeout", 600_000) as u64,
     })
     .with_transcript(config.str("transcript").map(std::path::PathBuf::from))
 }

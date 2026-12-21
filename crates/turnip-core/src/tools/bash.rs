@@ -128,8 +128,7 @@ impl BashTool {
         let maximum = self
             .env
             .config
-            .duration_ms_or("bash.timeout_max", 1_800_000)
-            .max(0) as u64;
+            .duration_ms_or("bash.timeout_max", 1_800_000) as u64;
         requested
             .and_then(Value::as_i64)
             .map(|seconds| ((seconds.max(1) as u64) * 1000).min(maximum))

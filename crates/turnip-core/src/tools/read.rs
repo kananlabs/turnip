@@ -96,7 +96,7 @@ impl ReadTool {
     ) -> String {
         if !io.image_input {
             return format!(
-                "error: {display} is an image ({}x{}), which this model cannot view",
+                "error: {display} is an image ({}x{}), but image input is not enabled for this model",
                 image.width, image.height
             );
         }

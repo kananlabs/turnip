@@ -298,9 +298,7 @@ fn parse_openai_models(value: &Value) -> std::result::Result<Vec<ModelInfo>, Str
             .and_then(Value::as_array)
         {
             let values: Vec<&str> = efforts.iter().filter_map(Value::as_str).collect();
-            if !values.is_empty() {
-                info.efforts = crate::effort::EffortSet::from_values(values.into_iter());
-            }
+            info.efforts = crate::effort::EffortSet::from_values(values.into_iter());
         }
         models.push(info);
     }
@@ -335,7 +333,6 @@ impl Provider for HttpProvider {
             .cached_models()
             .and_then(|models| models.into_iter().find(|info| info.id == model))
             && info.efforts.known
-            && !info.efforts.values.is_empty()
         {
             return info.efforts.values;
         }
@@ -492,7 +489,11 @@ mod tests {
                     "id": "google/gemini-3.5-flash",
                     "reasoning": {"supported_efforts": ["high", "medium", "low", "minimal"]}
                 },
-                {"id": "openrouter/auto"}
+                {"id": "openrouter/auto"},
+                {
+                    "id": "no-effort-model",
+                    "reasoning": {"supported_efforts": []}
+                }
             ]
         });
         let models = parse_openai_models(&value).unwrap();
@@ -501,6 +502,8 @@ mod tests {
             vec!["high", "medium", "low", "minimal"]
         );
         assert!(!models[1].efforts.known);
+        assert!(models[2].efforts.known);
+        assert!(models[2].efforts.values.is_empty());
 
         let provider = HttpProvider::new(
             openrouter_endpoint(),
@@ -515,6 +518,7 @@ mod tests {
             provider.list_efforts("openrouter/auto"),
             vec!["minimal", "low", "medium", "high", "xhigh", "max"]
         );
+        assert!(provider.list_efforts("no-effort-model").is_empty());
 
         let mut config = crate::config::Config::default();
         config.set_run("effort", Some("xhigh"));
