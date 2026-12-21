@@ -1,0 +1,16 @@
+[package]
+name = "turnip-mcp"
+description = "Standalone stdio MCP client CLI for turnip sidecar tools."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "turnip-mcp"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+dirs = "6"
+serde.workspace = true
+serde_json.workspace = true

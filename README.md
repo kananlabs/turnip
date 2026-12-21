@@ -38,10 +38,38 @@ after turn N.
 after following symlinks. The `bash` tool is unrestricted by this policy and
 can access anything your user can; the file policy is not a sandbox.
 
+## Sidecar tools
+
+`turnip-mcp` is a standalone stdio MCP client that turnip can invoke through
+its existing `bash` tool. Configure servers in
+`~/.config/turnip/mcp.json` (or pass `--config` / set `TURNIP_MCP_CONFIG`):
+
+```json
+{
+  "servers": {
+    "filesystem": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
+      "env": {}
+    }
+  }
+}
+```
+
+```sh
+turnip-mcp list
+turnip-mcp describe filesystem read_file
+turnip-mcp call filesystem read_file --args '{"path":"/tmp/example.txt"}'
+```
+
+Commands print JSON on stdout; diagnostics go to stderr. A tool result with
+`isError: true` exits non-zero while still printing the result JSON.
+
 ## Development
 
 [`turnip-core`](crates/turnip-core/) handles providers, tools, and sessions.
 [`turnip-app`](crates/turnip-app/) contains the CLI and terminal UI.
+[`turnip-mcp`](crates/turnip-mcp/) is the standalone stdio MCP sidecar.
 
 ```sh
 cargo test
