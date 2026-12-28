@@ -124,7 +124,7 @@ pub fn render(text: &str, width: usize) -> Vec<StyledLine> {
             lines.push(StyledLine::plain(""));
             pending_break = false;
         }
-        // A fence still open ends mid-stream: close the box where it
+        // A fence still open ends mid-stream: close the block where it
         // stands, so the live region (and a finished remainder) shows an
         // open block instead of losing it.
         push_code_block(&mut lines, &code_lines, &code_lang, width);
@@ -138,16 +138,15 @@ pub fn render(text: &str, width: usize) -> Vec<StyledLine> {
 }
 
 fn push_code_block(lines: &mut Vec<StyledLine>, code: &[String], lang: &str, width: usize) {
-    let label = if lang.is_empty() {
-        String::new()
+    let top = if lang.is_empty() {
+        "─".repeat(width)
     } else {
-        format!(" {lang}")
+        let label = format!("─ {lang} ");
+        let fill = width.saturating_sub(str_width(&label));
+        format!("{label}{}", "─".repeat(fill))
     };
     lines.push(StyledLine::styled(
-        format!(
-            "┌─{label}{}",
-            "─".repeat(width.saturating_sub(label.len() + 4))
-        ),
+        top,
         LineStyle {
             dim: true,
             ..Default::default()
@@ -173,7 +172,7 @@ fn push_code_block(lines: &mut Vec<StyledLine>, code: &[String], lang: &str, wid
         }
     }
     lines.push(StyledLine::styled(
-        format!("└{}", "─".repeat(width.saturating_sub(1))),
+        "─".repeat(width),
         LineStyle {
             dim: true,
             ..Default::default()
@@ -351,11 +350,11 @@ mod tests {
         let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
         assert_eq!(texts[0], "para");
         assert_eq!(texts[1], "");
-        assert!(texts[2].starts_with("┌─ rust"));
+        assert!(texts[2].starts_with("─ rust "));
         assert_eq!(texts[3], "a");
         assert_eq!(texts[4], "");
         assert_eq!(texts[5], "b");
-        assert!(texts[6].starts_with("└"));
+        assert_eq!(texts[6], "─".repeat(40));
         assert_eq!(texts[7], "after");
     }
 
@@ -364,13 +363,13 @@ mod tests {
         let text = "before\n```rust\nfn main() {\n    println!(\"hi\");\n}\n```\nafter";
         let lines = render(text, 40);
         let joined: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
-        assert!(joined.iter().any(|l| l.starts_with("┌─ rust")));
+        assert!(joined.iter().any(|l| l.starts_with("─ rust ")));
         // Contents are flush left and keep their indentation, so they
         // copy straight out of the terminal.
         assert!(joined.contains(&"fn main() {"));
         assert!(joined.contains(&"    println!(\"hi\");"));
         assert!(joined.contains(&"}"));
-        assert!(joined.iter().any(|l| l.starts_with("└")));
+        assert!(joined.iter().any(|l| *l == "─".repeat(40)));
         assert_eq!(*joined.last().unwrap(), "after");
     }
 
