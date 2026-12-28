@@ -2,7 +2,7 @@
 //! `turnip config` / `/config edit` entry point.
 
 use crossterm::event::{KeyCode, KeyModifiers};
-use turnip_core::config::{Config, Kind, SETTINGS, Setting, validate_setting};
+use turnip_core::config::{Config, SETTINGS, Setting, validate_setting};
 use turnip_core::sidecar;
 
 use crate::term::picker::{self, PickAction, PickerItem};
@@ -16,9 +16,6 @@ pub struct Outcome {
 
 enum EntryKind {
     Sidecars,
-    Bool,
-    Tristate,
-    Choices(Vec<&'static str>),
     Text { secret: bool },
 }
 
@@ -91,24 +88,12 @@ fn entries() -> Vec<Entry> {
         if matches!(setting.key, "provider" | "model" | "effort" | "setup_done") {
             continue;
         }
-        let kind = match setting.kind {
-            Kind::Bool => EntryKind::Bool,
-            Kind::Tristate => EntryKind::Tristate,
-            Kind::String if setting.choices.is_some() => EntryKind::Choices(
-                setting
-                    .choices
-                    .unwrap_or_default()
-                    .split('|')
-                    .collect::<Vec<_>>(),
-            ),
-            _ => EntryKind::Text {
-                secret: is_secret(setting),
-            },
-        };
         entries.push(Entry {
             key: setting.key,
             description: setting.description,
-            kind,
+            kind: EntryKind::Text {
+                secret: is_secret(setting),
+            },
         });
     }
     entries
@@ -142,31 +127,6 @@ fn display_value(config: &Config, entry: &Entry) -> String {
 fn edit_entry(terminal: &mut Terminal, config: &mut Config, entry: &Entry) -> Result<bool, String> {
     match &entry.kind {
         EntryKind::Sidecars => Ok(edit_sidecars(terminal, config)?.is_some()),
-        EntryKind::Bool => {
-            let current = config.str(entry.key).unwrap_or_default();
-            let Some(value) = pick_choice(terminal, entry.key, &["on", "off"], &current)? else {
-                return Ok(false);
-            };
-            save_scalar(config, entry.key, &value)?;
-            Ok(true)
-        }
-        EntryKind::Tristate => {
-            let current = config.str(entry.key).unwrap_or_default();
-            let Some(value) = pick_choice(terminal, entry.key, &["auto", "on", "off"], &current)?
-            else {
-                return Ok(false);
-            };
-            save_scalar(config, entry.key, &value)?;
-            Ok(true)
-        }
-        EntryKind::Choices(choices) => {
-            let current = config.str(entry.key).unwrap_or_default();
-            let Some(value) = pick_choice(terminal, entry.key, choices, &current)? else {
-                return Ok(false);
-            };
-            save_scalar(config, entry.key, &value)?;
-            Ok(true)
-        }
         EntryKind::Text { secret } => {
             let current = if *secret {
                 String::new()
@@ -187,24 +147,6 @@ fn edit_entry(terminal: &mut Terminal, config: &mut Config, entry: &Entry) -> Re
             Ok(true)
         }
     }
-}
-
-fn pick_choice(
-    terminal: &mut Terminal,
-    key: &str,
-    choices: &[&str],
-    current: &str,
-) -> Result<Option<String>, String> {
-    let items = choices
-        .iter()
-        .map(|choice| PickerItem {
-            id: (*choice).to_string(),
-            label: (*choice).to_string(),
-            detail: None,
-        })
-        .collect();
-    picker::pick_selected(terminal, &format!("Set {key}"), items, "", Some(current))
-        .map_err(|error| format!("settings picker failed: {error}"))
 }
 
 fn save_scalar(config: &mut Config, key: &str, value: &str) -> Result<(), String> {
@@ -369,7 +311,14 @@ mod tests {
     fn entries_edit_known_settings_and_skip_runtime_selection() {
         let entries = entries();
         assert!(entries.iter().any(|entry| entry.key == "sidecars"));
-        assert!(entries.iter().any(|entry| entry.key == "compact.threshold"));
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.key == "providers.openai-compatible.api_key")
+        );
+        assert!(entries.iter().any(|entry| entry.key == "path.deny"));
+        assert!(!entries.iter().any(|entry| entry.key == "compact.threshold"));
+        assert!(!entries.iter().any(|entry| entry.key == "markdown"));
         assert!(!entries.iter().any(|entry| entry.key == "provider"));
         assert!(!entries.iter().any(|entry| entry.key == "model"));
         assert!(!entries.iter().any(|entry| entry.key == "effort"));

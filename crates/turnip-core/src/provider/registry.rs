@@ -506,14 +506,9 @@ pub fn autoselect(
     None
 }
 
-/// Transport from configuration (`http.*` settings).
-pub fn transport_from_config(config: &Config) -> HttpTransport {
-    HttpTransport::new(crate::transport::RetryPolicy {
-        max_retries: config.int_or("http.max_retries", 4) as u32,
-        retry_base_ms: config.duration_ms_or("http.retry_base", 1000) as u64,
-        idle_timeout_ms: config.duration_ms_or("http.idle_timeout", 600_000) as u64,
-    })
-    .with_transcript(config.str("transcript").map(std::path::PathBuf::from))
+/// Transport with the built-in retry policy.
+pub fn transport_from_config() -> HttpTransport {
+    HttpTransport::new(crate::transport::RetryPolicy::default())
 }
 
 #[cfg(test)]
@@ -525,7 +520,7 @@ mod tests {
         let mut config = Config::default();
         config.set_run("effort", Some("high"));
         let descriptor = find(&config, "openrouter").unwrap();
-        let transport = transport_from_config(&config);
+        let transport = transport_from_config();
         let provider = build(&config, &descriptor, transport).unwrap();
         assert_eq!(
             provider.list_efforts("openai/gpt-5"),

@@ -146,7 +146,7 @@ impl ReadTool {
         };
         let start = (offset - 1).min(total);
         let end = limit.map(|l| (start + l).min(total)).unwrap_or(total);
-        let mut output = cap_output(&self.env, &lines[start..end].join("\n"));
+        let mut output = cap_output(&lines[start..end].join("\n"));
         if offset > 1 || end < total {
             let note = format!("\n[lines {}-{} of {}]", start + 1, end, total);
             io.hidden_tail = note.len();

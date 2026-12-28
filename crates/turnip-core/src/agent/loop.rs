@@ -1,9 +1,8 @@
 //! The agent turn loop: stream a response, execute its tool calls, repeat
-//! until the model answers without calls or a limit stops it.
+//! until the model answers without calls.
 
 use std::time::Instant;
 
-use crate::config::Config;
 use crate::item::{Item, ItemOrigin, items_estimate_tokens};
 use crate::provider::{AbortSignal, Provider, StreamEvent, StreamObserver};
 use crate::tools::{ToolIo, ToolRegistry, ToolSink};
@@ -21,8 +20,6 @@ pub enum TurnOutcome {
     Error(String),
     /// The user interrupted the turn.
     Interrupted,
-    /// The tool round-trip limit stopped the turn; an empty submit continues.
-    MaxTurns,
 }
 
 /// Frontend hooks rendered during a turn.
@@ -68,7 +65,6 @@ pub fn run_user_turn(
     session: &mut AgentSession,
     provider: &dyn Provider,
     tools: &ToolRegistry,
-    config: &Config,
     hooks: &mut dyn TurnHooks,
     signal: &AbortSignal,
 ) -> TurnOutcome {
@@ -77,7 +73,7 @@ pub fn run_user_turn(
         return TurnOutcome::Error("no model selected".into());
     };
 
-    let outcome = round_trip_loop(session, provider, tools, config, hooks, signal, &model);
+    let outcome = round_trip_loop(session, provider, tools, hooks, signal, &model);
 
     // Record the wall time of the completed user turn.
     session.add_worked(started.elapsed().as_millis() as i64);
@@ -88,19 +84,16 @@ fn round_trip_loop(
     session: &mut AgentSession,
     provider: &dyn Provider,
     tools: &ToolRegistry,
-    config: &Config,
     hooks: &mut dyn TurnHooks,
     signal: &AbortSignal,
     model: &str,
 ) -> TurnOutcome {
-    let max_turns = config.int_or("max_turns", 0);
-    let mut round: i64 = 0;
+    let mut round = 0;
     loop {
         // Compact automatically before a request that would overflow the
         // context window, so the model keeps answering instead of failing.
-        if config.bool_or("compact.auto", true)
-            && round == 0
-            && let Err(error) = maybe_autocompact(session, provider, config, hooks, signal)
+        if round == 0
+            && let Err(error) = maybe_autocompact(session, provider, hooks, signal)
         {
             return TurnOutcome::Error(error);
         }
@@ -180,10 +173,6 @@ fn round_trip_loop(
         if signal.is_aborted() {
             session.mark_interrupt();
             return TurnOutcome::Interrupted;
-        }
-
-        if max_turns > 0 && round >= max_turns {
-            return TurnOutcome::MaxTurns;
         }
     }
 }
@@ -343,40 +332,33 @@ impl<'a> ToolSink for HooksToolSink<'a> {
     }
 }
 
-/// Compact before sending when the recorded context crossed the configured
-/// fraction of the model's window. Unknown windows never compact.
+/// Compact before sending when the recorded context crossed 85% of the
+/// model's window. Unknown windows never compact.
 fn maybe_autocompact(
     session: &mut AgentSession,
     provider: &dyn Provider,
-    config: &Config,
     hooks: &mut dyn TurnHooks,
     signal: &AbortSignal,
 ) -> Result<(), String> {
+    const THRESHOLD_PERCENT: i64 = 85;
     let Some(model) = session.model.clone() else {
         return Ok(());
     };
-    let threshold = config.int_or("compact.threshold", 85);
-    let configured_window = config.tokens_or("context_limit", 0);
-    let provider_window = provider
+    let context_window = provider
         .model_info(&model)
         .map(|info| info.context_window)
         .unwrap_or(0);
-    let context_window = if configured_window > 0 {
-        configured_window
-    } else {
-        provider_window
-    };
     if context_window <= 0 {
         return Ok(());
     }
     let last_input = session
         .last_context_tokens()
         .unwrap_or_else(|| items_estimate_tokens(session.context_items()) as i64);
-    if last_input * 100 < context_window * threshold {
+    if last_input * 100 < context_window * THRESHOLD_PERCENT {
         return Ok(());
     }
     hooks.on_compaction(true);
-    let result = compact::run(session, provider, config, hooks, signal, None);
+    let result = compact::run(session, provider, hooks, signal, None);
     hooks.on_compaction(false);
     result.map(|_| ())
 }
@@ -384,6 +366,7 @@ fn maybe_autocompact(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Config;
     use crate::tools::ToolEnv;
 
     fn session() -> AgentSession {
@@ -395,6 +378,7 @@ mod tests {
             effort: None,
             system_prompt: String::new(),
             raw_mode: false,
+            bare: false,
             tools: Vec::new(),
             items: Vec::new(),
             retired: Vec::new(),
@@ -518,7 +502,7 @@ mod tests {
     }
 
     #[test]
-    fn context_limit_override_can_lower_the_window() {
+    fn autocompact_uses_the_provider_window() {
         use crate::model::ModelInfo;
         use crate::provider::{Context, Provider, StreamEvent, StreamObserver};
         use std::sync::Arc;
@@ -586,39 +570,32 @@ mod tests {
 
         let calls = Arc::new(AtomicUsize::new(0));
         let provider = StubProvider {
-            window: 100_000,
+            window: 25_000,
             calls: Arc::clone(&calls),
         };
-        let mut config = Config::default();
-        config.set_run("context_limit", Some("100"));
-        config.set_run("compact.keep_recent", Some("0"));
         let mut session = session();
         session.model = Some("m".into());
-        session.items.push(Item::user("x".repeat(400)));
-        session.items.push(Item::assistant("y".repeat(400)));
+        for _ in 0..10 {
+            session.items.push(Item::user("x".repeat(10_000)));
+            session.items.push(Item::Boundary);
+            session.items.push(Item::assistant("y".repeat(1_000)));
+            session.items.push(Item::Boundary);
+        }
         let mut hooks = Hooks {
             deny_first: false,
             deny_second: false,
             interrupt_tick: false,
             seen: 0,
         };
-        maybe_autocompact(
-            &mut session,
-            &provider,
-            &config,
-            &mut hooks,
-            &AbortSignal::new(),
-        )
-        .unwrap();
+        maybe_autocompact(&mut session, &provider, &mut hooks, &AbortSignal::new()).unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert!(matches!(
-            session.items.last(),
-            Some(Item::Assistant { .. })
-                | Some(Item::User {
-                    origin: ItemOrigin::CompactSeed,
-                    ..
-                })
-        ));
+        assert!(session.items.iter().any(|item| matches!(
+            item,
+            Item::User {
+                origin: ItemOrigin::CompactSeed,
+                ..
+            }
+        )));
     }
 
     #[test]

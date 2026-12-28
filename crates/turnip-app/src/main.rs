@@ -124,17 +124,13 @@ fn main() -> std::process::ExitCode {
         model: cli.model.clone(),
         effort: cli.effort.clone(),
     };
-    let mut app = match App::bootstrap(&selection, cli.json, cli.raw, cli.no_session) {
+    let mut app = match App::bootstrap(&selection, cli.json, cli.raw, cli.bare, cli.no_session) {
         Ok(app) => app,
         Err(error) => {
             eprintln!("turnip: {error}");
             return std::process::ExitCode::from(1);
         }
     };
-    if cli.bare {
-        app.config.set_run("no_agents_md", Some("on"));
-    }
-
     // Session selection: --resume, --fork, --continue.
     let session_path: Option<std::path::PathBuf> = if let Some(path) = &cli.resume {
         Some(std::path::PathBuf::from(path))
@@ -251,8 +247,7 @@ fn login(provider: &str, enterprise: Option<&str>) -> std::process::ExitCode {
         eprintln!("turnip: unknown login provider '{provider}' (supported: github-copilot)");
         return std::process::ExitCode::from(1);
     }
-    let config = turnip_core::Config::load();
-    let transport = turnip_core::provider::registry::transport_from_config(&config);
+    let transport = turnip_core::provider::registry::transport_from_config();
     let enterprise = match enterprise {
         Some(domain) => domain.to_string(),
         None => {

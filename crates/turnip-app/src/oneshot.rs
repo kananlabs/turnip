@@ -129,19 +129,13 @@ pub fn run(app: &mut App, prompt: String) -> i32 {
     };
     #[cfg(unix)]
     let _sigint_guard = SigintGuard::install();
-    let outcome = agent::run_user_turn(
-        &mut session,
-        provider.as_ref(),
-        &tools,
-        &app.config,
-        &mut hooks,
-        &signal,
-    );
+    let outcome =
+        agent::run_user_turn(&mut session, provider.as_ref(), &tools, &mut hooks, &signal);
 
     // Record the turn in the session file, and print the resume hint on
     // stderr so stdout stays pipeable.
     let mut resume_hint = String::new();
-    if recording_enabled(&app.config, provider.is_local()) {
+    if recording_enabled(app.no_session, provider.is_local()) {
         let log = match app.session_log.take() {
             Some(log) => Some(log),
             None => SessionLog::open(
@@ -166,7 +160,7 @@ pub fn run(app: &mut App, prompt: String) -> i32 {
     }
 
     match &outcome {
-        TurnOutcome::Done | TurnOutcome::MaxTurns => {
+        TurnOutcome::Done => {
             if app.json {
                 print_json_records(&session, items_baseline);
             }

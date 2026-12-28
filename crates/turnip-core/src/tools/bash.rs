@@ -1,9 +1,9 @@
 //! The `bash` tool: run a shell command with live output streaming, a
-//! configurable timeout, and cooperative interruption.
+//! bounded timeout, and cooperative interruption.
 //!
-//! On Unix the default shell is `bash`. On Windows turnip prefers a `bash`
-//! found on `PATH` (WSL or Git Bash) and falls back to PowerShell, so the
-//! same tool works natively on every platform; `bash.shell` configures it.
+//! On Unix the shell is `bash`. On Windows turnip prefers a `bash` found on
+//! `PATH` (WSL or Git Bash) and falls back to PowerShell, so the same tool
+//! works natively on every platform.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -16,15 +16,18 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::job::{JobStore, jobs_dir};
-use super::{Tool, ToolEnv, ToolIo, cap_output, config_patterns, glob_match};
+use super::{TOOL_OUTPUT_CAP, Tool, ToolEnv, ToolIo, cap_output};
 use crate::provider::{ToolDef, ToolParam};
 
 const BASH_DESCRIPTION: &str = "Run a bash command and return its combined output.\n\n\
     Working directory is preserved through the command itself: use absolute paths or `cd` \
-    within a single command. Commands receive a safe baseline environment plus variables \
-    allowed by configuration. Long-running commands keep streaming; set timeout_seconds above \
-    the default for slow builds and tests. Set background: true to start a long-running \
-    command as a job and manage it with the job tool.";
+    within a single command. Commands receive a safe baseline environment. Long-running \
+    commands keep streaming; set timeout_seconds above the default for slow builds and tests. \
+    Set background: true to start a long-running command as a job and manage it with the job \
+    tool.";
+
+const DEFAULT_TIMEOUT_MS: u64 = 120_000;
+const MAX_TIMEOUT_MS: u64 = 1_800_000;
 
 const BASELINE_ENV: &[&str] = &[
     "PATH",
@@ -125,30 +128,21 @@ impl BashTool {
     }
 
     fn requested_timeout_ms(&self, requested: Option<&Value>) -> Option<u64> {
-        let maximum = self
-            .env
-            .config
-            .duration_ms_or("bash.timeout_max", 1_800_000) as u64;
         requested
             .and_then(Value::as_i64)
-            .map(|seconds| ((seconds.max(1) as u64) * 1000).min(maximum))
+            .map(|seconds| ((seconds.max(1) as u64) * 1000).min(MAX_TIMEOUT_MS))
     }
 
     fn timeout_ms(&self, requested: Option<&Value>) -> u64 {
-        let default = self.env.config.duration_ms_or("bash.timeout", 120_000);
-        let maximum = self
-            .env
-            .config
-            .duration_ms_or("bash.timeout_max", 1_800_000);
         let requested = requested
             .and_then(Value::as_i64)
             .map(|s| (s.max(1) * 1000) as u64)
-            .unwrap_or(default as u64);
-        requested.min(maximum as u64)
+            .unwrap_or(DEFAULT_TIMEOUT_MS);
+        requested.min(MAX_TIMEOUT_MS)
     }
 
     fn spawn(&self, command: &str) -> std::io::Result<(String, std::process::Child)> {
-        let (program, args) = shell_command(&self.env, command);
+        let (program, args) = shell_command(command);
         let mut command = Command::new(&program);
         command
             .args(&args)
@@ -156,7 +150,7 @@ impl BashTool {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        apply_safe_env(&self.env, &mut command);
+        apply_safe_env(&mut command);
         // Put the shell in its own process group so terminating it also kills
         // commands it spawned, without touching the agent's terminal group.
         #[cfg(unix)]
@@ -212,7 +206,7 @@ impl BashTool {
                 break;
             }
         }
-        (capture.finish(&self.env), timed_out)
+        (capture.finish(TOOL_OUTPUT_CAP), timed_out)
     }
 }
 
@@ -274,8 +268,7 @@ impl<'a> ForegroundOutput<'a> {
         }
     }
 
-    fn finish(mut self, env: &ToolEnv) -> String {
-        let cap = env.config.size_or("tool_output_cap", 50 * 1024) as usize;
+    fn finish(mut self, cap: usize) -> String {
         if let Some((path, mut file)) = self.spill.take() {
             let _ = file.flush();
             let length = file.metadata().map(|meta| meta.len()).unwrap_or(0);
@@ -320,7 +313,7 @@ impl<'a> ForegroundOutput<'a> {
             text.push_str(&note);
             return text;
         }
-        cap_output(env, &crate::text::sanitize_utf8(&self.bytes))
+        cap_output(&crate::text::sanitize_utf8(&self.bytes))
     }
 }
 
@@ -343,23 +336,14 @@ fn is_baseline_env(name: &str) -> bool {
         || name.starts_with("LC_")
 }
 
-fn allowed_env_key(name: &str, allow: &[String]) -> bool {
-    is_baseline_env(name) || allow.iter().any(|pattern| glob_match(pattern, name))
-}
-
 /// Keep provider credentials and unrelated host variables out of commands.
-fn apply_safe_env(env: &ToolEnv, command: &mut Command) {
+fn apply_safe_env(command: &mut Command) {
     command.env_clear();
-    let allow_value = env.config.str("bash.env_allow").unwrap_or_default();
-    let allow: Vec<String> = config_patterns(&allow_value)
-        .into_iter()
-        .map(String::from)
-        .collect();
     for (key, value) in std::env::vars_os() {
         let Some(name) = key.to_str() else {
             continue;
         };
-        if allowed_env_key(name, &allow) {
+        if is_baseline_env(name) {
             command.env(&key, &value);
         }
     }
@@ -424,22 +408,7 @@ fn finish_output(
 }
 
 /// Resolve the shell program and argument list for one command.
-fn shell_command(env: &ToolEnv, command: &str) -> (String, Vec<String>) {
-    if let Some(shell) = env.config.str("bash.shell") {
-        let shell = shell.trim();
-        if !shell.is_empty() {
-            if shell.contains(' ') {
-                // "zsh -lc" style: program plus fixed leading arguments.
-                let mut parts = shell.split_whitespace();
-                let program = parts.next().unwrap_or("bash").to_string();
-                let mut args: Vec<String> = parts.map(String::from).collect();
-                args.push("-c".into());
-                args.push(command.into());
-                return (program, args);
-            }
-            return (shell.into(), vec!["-c".into(), command.into()]);
-        }
-    }
+fn shell_command(command: &str) -> (String, Vec<String>) {
     #[cfg(windows)]
     {
         // Prefer bash (WSL/Git Bash) for command compatibility; PowerShell is
@@ -518,12 +487,10 @@ mod tests {
     #[test]
     fn timeout_kills_runaway_command() {
         let _ = std::fs::create_dir_all(env().cwd);
-        let mut env = env();
-        env.config.set_run("bash.timeout", Some("1"));
-        let tool = BashTool::new(env);
+        let tool = BashTool::new(env());
         let mut io = ToolIo::quiet();
         let output = tool.run(
-            &serde_json::json!({"command": "sleep 30; echo never"}),
+            &serde_json::json!({"command": "sleep 30; echo never", "timeout_seconds": 1}),
             &mut io,
         );
         assert!(!output.contains("never"));
@@ -531,13 +498,12 @@ mod tests {
     }
 
     #[test]
-    fn env_allowlist_filters_host_credentials() {
-        assert!(allowed_env_key("PATH", &[]));
-        assert!(allowed_env_key("LC_ALL", &[]));
-        assert!(!allowed_env_key("OPENAI_API_KEY", &[]));
-        assert!(!allowed_env_key("TURNIP_OPENAI_API_KEY", &[]));
-        assert!(allowed_env_key("MY_TOOL_VAR", &["MY_*".to_string()]));
-        assert!(!allowed_env_key("OTHER_VAR", &["MY_*".to_string()]));
+    fn baseline_env_filters_host_credentials() {
+        assert!(is_baseline_env("PATH"));
+        assert!(is_baseline_env("LC_ALL"));
+        assert!(!is_baseline_env("OPENAI_API_KEY"));
+        assert!(!is_baseline_env("TURNIP_OPENAI_API_KEY"));
+        assert!(!is_baseline_env("OTHER_VAR"));
     }
 
     #[test]
@@ -553,8 +519,6 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("turnip-test-spill-cap-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut env = env();
-        env.config.set_run("tool_output_cap", Some("200"));
         let mut capture = ForegroundOutput {
             bytes: Vec::new(),
             spill: None,
@@ -566,7 +530,7 @@ mod tests {
             capture.push(&chunk);
         }
         assert!(capture.spill.is_some());
-        let output = capture.finish(&env);
+        let output = capture.finish(200);
         assert!(output.len() <= 200, "output len {}", output.len());
         assert!(output.contains("[full output saved to "), "{output:?}");
         assert!(output.ends_with(']'), "{output:?}");
@@ -578,8 +542,6 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("turnip-test-spill-tiny-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut env = env();
-        env.config.set_run("tool_output_cap", Some("16"));
         let mut capture = ForegroundOutput {
             bytes: Vec::new(),
             spill: None,
@@ -587,7 +549,7 @@ mod tests {
             owner: None,
         };
         capture.push(&vec![b'x'; FOREGROUND_MEMORY_LIMIT + 10]);
-        let output = capture.finish(&env);
+        let output = capture.finish(16);
         assert!(output.len() <= 16, "output len {}", output.len());
         std::fs::remove_dir_all(&dir).ok();
     }

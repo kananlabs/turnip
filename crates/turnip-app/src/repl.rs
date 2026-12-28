@@ -6,7 +6,6 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use turnip_core::agent::{self, TurnHooks, TurnOutcome, compact};
-use turnip_core::config::TriState;
 use turnip_core::item::{Item, StreamUsage, usage_totals};
 use turnip_core::provider::{AbortSignal, Provider, ProviderDescriptor, StreamEvent};
 use turnip_core::session::{self, SessionLog};
@@ -98,8 +97,7 @@ pub struct Repl {
     /// Prompt submitted while a turn was running; sent right after it.
     queued_prompt: Option<String>,
     quit: bool,
-    markdown: bool,
-    show_reasoning: bool,
+    no_session: bool,
 }
 
 /// Streaming render state, reused across turns.
@@ -176,7 +174,7 @@ impl Repl {
         let provider = match app.provider.take() {
             Some(provider) => provider,
             None => {
-                let transport = turnip_core::provider::registry::transport_from_config(&app.config);
+                let transport = turnip_core::provider::registry::transport_from_config();
                 let mut available = Vec::new();
                 for descriptor in turnip_core::provider::registry::descriptors(&app.config) {
                     let status = turnip_core::provider::registry::availability(
@@ -228,8 +226,7 @@ impl Repl {
             state: RenderState::new(),
             queued_prompt: None,
             quit: false,
-            markdown: app.config.bool_or("markdown", true),
-            show_reasoning: app.config.bool_or("show_reasoning", true),
+            no_session: app.no_session,
         };
 
         // Resolve the model through a picker when still unset.
@@ -242,7 +239,9 @@ impl Repl {
         // recording is on and nothing was resumed or forked. The file is
         // materialized lazily on the first recorded item, so an idle REPL
         // leaves no file behind.
-        if repl.session_log.is_none() && recording_enabled(&repl.config, repl.provider.is_local()) {
+        if repl.session_log.is_none()
+            && recording_enabled(repl.no_session, repl.provider.is_local())
+        {
             repl.session_log = SessionLog::open(
                 &repl.session.provider_id,
                 repl.session.model.as_deref(),
@@ -363,7 +362,6 @@ impl Repl {
     fn run_turn(&mut self) {
         self.state.reset_turn();
         let _ = self.terminal.hide_cursor();
-        let (markdown, show_reasoning) = (self.markdown, self.show_reasoning);
         // Cancellation is per turn: Ctrl+C must not poison later prompts.
         let signal = AbortSignal::new();
 
@@ -371,7 +369,6 @@ impl Repl {
             let Repl {
                 provider,
                 tools,
-                config,
                 session,
                 terminal,
                 editor,
@@ -385,31 +382,19 @@ impl Repl {
                 state,
                 signal: &signal,
                 queued_prompt,
-                markdown,
-                show_reasoning,
+                markdown: true,
+                show_reasoning: true,
                 pending: Vec::new(),
             };
-            let outcome = agent::run_user_turn(
-                session,
-                provider.as_ref(),
-                tools,
-                config,
-                &mut renderer,
-                &signal,
-            );
+            let outcome =
+                agent::run_user_turn(session, provider.as_ref(), tools, &mut renderer, &signal);
             renderer.finish(outcome)
         };
 
         let _ = self.terminal.show_cursor();
 
         match outcome {
-            TurnOutcome::Done | TurnOutcome::MaxTurns => {
-                if matches!(outcome, TurnOutcome::MaxTurns) {
-                    self.push_note(
-                        "── tool round-trip limit reached; submit an empty line to continue ──",
-                    );
-                }
-            }
+            TurnOutcome::Done => {}
             TurnOutcome::Interrupted => {
                 self.push_note("(interrupted)");
             }
@@ -507,11 +492,8 @@ impl Repl {
         if models.is_empty() {
             return Err("no models available".into());
         }
-        let sort = !matches!(self.config.tristate_or("sort_models"), Some(TriState::Off));
         let mut models = models;
-        if sort {
-            models.sort_by(|a, b| turnip_core::model::compare_model_ids(&a.id, &b.id));
-        }
+        models.sort_by(|a, b| turnip_core::model::compare_model_ids(&a.id, &b.id));
         let items: Vec<picker::PickerItem> = models
             .iter()
             .map(|model| picker::PickerItem {
@@ -535,7 +517,7 @@ impl Repl {
     /// the provider actually changes.
     fn switch_provider(&mut self, descriptor: &ProviderDescriptor) -> bool {
         let switched = self.session.provider_id != descriptor.id;
-        let transport = turnip_core::provider::registry::transport_from_config(&self.config);
+        let transport = turnip_core::provider::registry::transport_from_config();
         let Some(built) =
             turnip_core::provider::registry::build(&self.config, descriptor, transport)
         else {
@@ -557,41 +539,14 @@ impl Repl {
     /// Apply a saved setting to live REPL state that caches derived values.
     fn apply_config_change(&mut self, key: &str) {
         match key {
-            "markdown" => self.markdown = self.config.bool_or("markdown", true),
-            "show_reasoning" => self.show_reasoning = self.config.bool_or("show_reasoning", true),
-            "system_prompt" | "system_prompt_append" | "no_agents_md" | "sidecars" => {
+            "sidecars" => {
                 self.session.rebuild_system_prompt(&self.config, &self.cwd);
             }
-            "tool_output_cap" | "bash.timeout" | "bash.timeout_max" | "bash.shell"
-            | "bash.env_allow" | "path.allow" | "path.deny" => {
+            "path.allow" | "path.deny" => {
                 self.tools = ToolRegistry::new(ToolEnv {
                     cwd: self.cwd.clone(),
                     config: self.config.clone(),
                 });
-            }
-            "no_session" => {
-                let enabled = recording_enabled(&self.config, self.provider.is_local());
-                if enabled && self.session_log.is_none() {
-                    if let Some(mut log) = SessionLog::open(
-                        &self.session.provider_id,
-                        self.session.model.as_deref(),
-                        self.session.model_label.as_deref(),
-                        self.session.effort.as_deref(),
-                    ) {
-                        log.begin();
-                        log.append(&self.session.items);
-                        log.flush();
-                        self.session_log = Some(log);
-                    }
-                } else if !enabled {
-                    if let Some(log) = &mut self.session_log {
-                        log.flush();
-                    }
-                    self.session_log = None;
-                }
-            }
-            "transcript" | "http.max_retries" | "http.retry_base" | "http.idle_timeout" => {
-                self.refresh_provider();
             }
             other if other.starts_with("providers.") => {
                 let prefix = format!("providers.{}.", self.session.provider_id);
@@ -747,7 +702,7 @@ impl Repl {
     }
 
     fn cmd_provider(&mut self, rest: &str) {
-        let transport = turnip_core::provider::registry::transport_from_config(&self.config);
+        let transport = turnip_core::provider::registry::transport_from_config();
         let descriptors = turnip_core::provider::registry::descriptors(&self.config);
         let descriptor: Option<ProviderDescriptor> = if rest.is_empty() {
             let mut items = Vec::new();
@@ -924,12 +879,10 @@ impl Repl {
     fn cmd_compact(&mut self, note: &str) {
         self.state.reset_turn();
         let instructions = if note.is_empty() { None } else { Some(note) };
-        let (markdown, show_reasoning) = (self.markdown, self.show_reasoning);
         let signal = AbortSignal::new();
         let result = {
             let Repl {
                 provider,
-                config,
                 session,
                 terminal,
                 editor,
@@ -943,14 +896,13 @@ impl Repl {
                 state,
                 signal: &signal,
                 queued_prompt,
-                markdown,
-                show_reasoning,
+                markdown: true,
+                show_reasoning: true,
                 pending: Vec::new(),
             };
             compact::run(
                 session,
                 provider.as_ref(),
-                config,
                 &mut renderer,
                 &signal,
                 instructions,
@@ -1107,7 +1059,7 @@ impl Repl {
         self.config
             .set_run("effort", self.session.effort.as_deref());
         self.session.session_id = meta.id.clone();
-        self.session_log = if recording_enabled(&self.config, self.provider.is_local()) {
+        self.session_log = if recording_enabled(self.no_session, self.provider.is_local()) {
             SessionLog::resume(
                 &path,
                 &self.session.provider_id,
@@ -2007,14 +1959,17 @@ mod tests {
     #[test]
     fn config_args_preserve_spaces_in_values() {
         assert_eq!(parse_config_args(""), (None, None));
-        assert_eq!(parse_config_args("markdown"), (Some("markdown"), None));
+        assert_eq!(parse_config_args("path.allow"), (Some("path.allow"), None));
         assert_eq!(
-            parse_config_args("markdown off"),
-            (Some("markdown"), Some("off"))
+            parse_config_args("path.allow src/**"),
+            (Some("path.allow"), Some("src/**"))
         );
         assert_eq!(
-            parse_config_args("system_prompt You are a helpful assistant"),
-            (Some("system_prompt"), Some("You are a helpful assistant"))
+            parse_config_args("providers.openai-compatible.base_url https://example.test/v1"),
+            (
+                Some("providers.openai-compatible.base_url"),
+                Some("https://example.test/v1")
+            )
         );
         assert_eq!(
             parse_config_args("path.deny src/**, secret"),

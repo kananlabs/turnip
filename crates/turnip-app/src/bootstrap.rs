@@ -5,18 +5,15 @@
 use std::path::PathBuf;
 
 use turnip_core::AgentSession;
-use turnip_core::config::{Config, Source, TriState};
+use turnip_core::config::{Config, Source};
 use turnip_core::provider::{self, Provider, ProviderDescriptor};
 use turnip_core::session::{self, SessionLoaded, SessionLog, SessionMeta};
 use turnip_core::tools::ToolRegistry;
 
-/// Whether session recording is on for this run (`no_session` policy).
-pub fn recording_enabled(config: &Config, is_local: bool) -> bool {
-    match config.tristate_or("no_session") {
-        Some(TriState::On) => false,
-        Some(TriState::Off) => true,
-        Some(TriState::Auto) | None => !is_local,
-    }
+/// Sessions are recorded for remote providers unless `--no-session` is set,
+/// and never for local providers.
+pub fn recording_enabled(no_session: bool, is_local: bool) -> bool {
+    !no_session && !is_local
 }
 
 /// Everything the frontends need, assembled by [`App::bootstrap`].
@@ -34,6 +31,10 @@ pub struct App {
     pub session_log: Option<SessionLog>,
     /// Raw mode: no tools, only user content.
     pub raw: bool,
+    /// Skip AGENTS.md in the system prompt.
+    pub bare: bool,
+    /// Disable session recording for this run.
+    pub no_session: bool,
 }
 
 /// Command-line selection flags, applied as config run overrides.
@@ -52,6 +53,7 @@ impl App {
         selection: &Selection,
         json: bool,
         raw: bool,
+        bare: bool,
         no_session: bool,
     ) -> Result<App, String> {
         let mut config = Config::load();
@@ -73,15 +75,12 @@ impl App {
         if let Some(value) = &selection.effort {
             config.set_run("effort", Some(value));
         }
-        if no_session {
-            config.set_run("no_session", Some("on"));
-        }
         if raw {
             config.set_run("effort", None);
         }
 
         let cwd = std::env::current_dir().unwrap_or_default();
-        session::prune_expired(&cwd, config.int_or("session_retention_days", 30));
+        session::prune_expired(&cwd, 30);
 
         let mut app = App {
             config,
@@ -93,6 +92,8 @@ impl App {
             meta: None,
             session_log: None,
             raw,
+            bare,
+            no_session,
         };
 
         app.select_provider()?;
@@ -122,7 +123,7 @@ impl App {
     /// Leaves it unset when nothing is available; interactive mode then
     /// opens a picker.
     pub fn select_provider(&mut self) -> Result<(), String> {
-        let transport = provider::registry::transport_from_config(&self.config);
+        let transport = provider::registry::transport_from_config();
         if let Some(name) = self.config.str("provider") {
             let Some(descriptor) = provider::registry::find(&self.config, &name) else {
                 return Err(format!("unknown provider '{name}'"));
@@ -195,7 +196,7 @@ impl App {
                 .or_else(|| self.provider.as_ref().map(|provider| provider.id()));
             if active != Some(recorded) {
                 if let Some(descriptor) = provider::registry::find(&self.config, recorded) {
-                    let transport = provider::registry::transport_from_config(&self.config);
+                    let transport = provider::registry::transport_from_config();
                     if let Some(built) =
                         provider::registry::build(&self.config, &descriptor, transport)
                     {
@@ -242,7 +243,7 @@ impl App {
             .map(|provider| provider.is_local())
             .or_else(|| self.provider_descriptor.as_ref().map(|d| d.local))
             .unwrap_or(false);
-        self.session_log = if recording_enabled(&self.config, is_local) {
+        self.session_log = if recording_enabled(self.no_session, is_local) {
             SessionLog::resume(
                 &loaded.path,
                 meta.provider.as_deref().unwrap_or("none"),
@@ -266,8 +267,14 @@ impl App {
 
     /// Build the agent session against `provider`, advertising `tools`.
     pub fn build_session(&self, provider: &dyn Provider, tools: &ToolRegistry) -> AgentSession {
-        let mut session =
-            AgentSession::new(provider, &self.config, tools.defs(), self.raw, &self.cwd);
+        let mut session = AgentSession::new(
+            provider,
+            &self.config,
+            tools.defs(),
+            self.raw,
+            self.bare,
+            &self.cwd,
+        );
         if let Some(loaded) = &self.loaded {
             session.items = loaded.items.clone();
             session.retired = loaded.retired.clone();
@@ -367,7 +374,6 @@ mod tests {
         let original = std::fs::read(&source).unwrap();
 
         let mut config = Config::default();
-        config.set_run("no_session", Some("on"));
         config.set_run("model", Some("m"));
         let mut app = App {
             config,
@@ -379,6 +385,8 @@ mod tests {
             meta: None,
             session_log: None,
             raw: true,
+            bare: false,
+            no_session: true,
         };
         app.load_session(&source).unwrap();
         app.adopt_loaded();
@@ -390,14 +398,9 @@ mod tests {
     }
 
     #[test]
-    fn no_session_policy_honors_auto_and_overrides() {
-        let mut config = Config::default();
-        // Default is auto: record remotely, skip local providers.
-        assert!(recording_enabled(&config, false));
-        assert!(!recording_enabled(&config, true));
-        config.set_run("no_session", Some("off"));
-        assert!(recording_enabled(&config, true));
-        config.set_run("no_session", Some("on"));
-        assert!(!recording_enabled(&config, false));
+    fn recording_skips_local_providers_and_no_session_runs() {
+        assert!(recording_enabled(false, false));
+        assert!(!recording_enabled(false, true));
+        assert!(!recording_enabled(true, false));
     }
 }

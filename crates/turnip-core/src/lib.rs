@@ -11,7 +11,7 @@
 //! use turnip_core::{config::Config, provider, tools::{ToolEnv, ToolRegistry}, agent::{self, AgentSession, TurnHooks}};
 //!
 //! let config = Config::load();
-//! let transport = provider::registry::transport_from_config(&config);
+//! let transport = provider::registry::transport_from_config();
 //! let (descriptor, provider) = provider::registry::autoselect(&config, &transport)
 //!     .expect("no provider available");
 //! let cwd = std::env::current_dir().unwrap();
@@ -20,12 +20,12 @@
 //!     config: config.clone(),
 //! });
 //! let mut session = AgentSession::new(
-//!     provider.as_ref(), &config, tools.defs(), false, &cwd,
+//!     provider.as_ref(), &config, tools.defs(), false, false, &cwd,
 //! );
 //! session.add_user("explain this repository");
 //! let mut hooks = ();
 //! let outcome = agent::run_user_turn(
-//!     &mut session, provider.as_ref(), &tools, &config, &mut hooks,
+//!     &mut session, provider.as_ref(), &tools, &mut hooks,
 //!     &provider::AbortSignal::new(),
 //! );
 //! ```

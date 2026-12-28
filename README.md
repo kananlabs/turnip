@@ -25,9 +25,12 @@ for JSONL output.
 
 ## Config and sessions
 
-On Linux, settings live in `~/.config/turnip/config.json` and state lives in
-`~/.local/state/turnip/`. See [config.rs](crates/turnip-core/src/config.rs) for
-settings and `TURNIP_*` environment variables.
+turnip is opinionated: behavior is fixed and the source is meant to be forked.
+Configuration is limited to provider connection details, model selection,
+the file-tool path policy, and sidecar ids. On Linux those live in
+`~/.config/turnip/config.json` and state lives in `~/.local/state/turnip/`.
+See [config.rs](crates/turnip-core/src/config.rs) for the settings and
+`TURNIP_*` environment variables.
 
 Sessions are saved as JSONL. Use `--continue` to resume the latest session for
 this directory, `--resume PATH` to pick one, or `--fork PATH` to start a copy.

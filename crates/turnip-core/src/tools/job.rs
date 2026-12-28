@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::bash::terminate_child;
-use super::{Tool, ToolEnv, ToolIo, cap_output};
+use super::{TOOL_OUTPUT_CAP, Tool, ToolEnv, ToolIo, cap_output};
 use crate::provider::{ToolDef, ToolParam};
 use crate::text;
 
@@ -420,7 +420,7 @@ impl Tool for JobTool {
                 let Some(job) = self.jobs.get(id as u32) else {
                     return format!("error: no background job {id}");
                 };
-                format_output(&self.env, &job)
+                format_output(&job)
             }
             "wait" => {
                 let Some(id) = args.get("id").and_then(Value::as_u64) else {
@@ -447,7 +447,7 @@ impl Tool for JobTool {
                     }
                     std::thread::sleep(POLL_INTERVAL);
                 }
-                let mut output = format_output(&self.env, &job);
+                let mut output = format_output(&job);
                 if timed_out {
                     output.push_str(&format!("\n[job {id} still running after {seconds}s]"));
                 }
@@ -484,9 +484,8 @@ impl Tool for JobTool {
     }
 }
 
-fn format_output(env: &ToolEnv, job: &Job) -> String {
-    let limit = env.config.size_or("tool_output_cap", 50 * 1024) as usize;
-    let (bytes, _cursor, state, remaining) = job.read_new(limit);
+fn format_output(job: &Job) -> String {
+    let (bytes, _cursor, state, remaining) = job.read_new(TOOL_OUTPUT_CAP);
     let text = text::sanitize_utf8(&bytes);
     if text.is_empty() {
         return if state.is_running() {
@@ -495,7 +494,7 @@ fn format_output(env: &ToolEnv, job: &Job) -> String {
             format!("(no new output; {})", job.status_line())
         };
     }
-    let mut output = cap_output(env, &text);
+    let mut output = cap_output(&text);
     if remaining {
         output.push_str("\n[more output available; call output again]");
     } else if !state.is_running() {

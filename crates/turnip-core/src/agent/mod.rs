@@ -38,6 +38,8 @@ pub struct AgentSession {
     pub system_prompt: String,
     /// Send only user content and advertise no tools.
     pub raw_mode: bool,
+    /// Skip AGENTS.md in the system prompt (`--bare`).
+    pub bare: bool,
     pub tools: Vec<ToolDef>,
     /// The whole conversation, including prefixes a compaction summarized.
     pub items: Vec<Item>,
@@ -60,6 +62,7 @@ impl AgentSession {
         config: &Config,
         tool_defs: Vec<ToolDef>,
         raw_mode: bool,
+        bare: bool,
         cwd: &Path,
     ) -> AgentSession {
         let model = config.str("model").or_else(|| provider.default_model());
@@ -71,7 +74,7 @@ impl AgentSession {
         let system_prompt = if raw_mode {
             String::new()
         } else {
-            env::build_system_prompt(config, cwd)
+            env::build_system_prompt(config, cwd, bare)
         };
         AgentSession {
             provider_id: provider.id().to_string(),
@@ -81,6 +84,7 @@ impl AgentSession {
             model,
             system_prompt,
             raw_mode,
+            bare,
             tools: if raw_mode { Vec::new() } else { tool_defs },
             items: Vec::new(),
             retired: Vec::new(),
@@ -121,7 +125,7 @@ impl AgentSession {
             self.system_prompt.clear();
             return;
         }
-        self.system_prompt = env::build_system_prompt(config, cwd);
+        self.system_prompt = env::build_system_prompt(config, cwd, self.bare);
     }
 
     /// The model-visible conversation: items from the newest compaction seed
@@ -372,6 +376,7 @@ mod tests {
             effort: None,
             system_prompt: String::new(),
             raw_mode: false,
+            bare: false,
             tools: Vec::new(),
             items: Vec::new(),
             retired: Vec::new(),
@@ -409,6 +414,7 @@ mod tests {
             effort: Some("high".into()),
             system_prompt: String::new(),
             raw_mode: false,
+            bare: false,
             tools: Vec::new(),
             items: Vec::new(),
             retired: Vec::new(),

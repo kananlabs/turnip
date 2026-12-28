@@ -1,7 +1,6 @@
 //! Conversation compaction: replace the history with a summarization seed
 //! so long conversations keep fitting the context window.
 
-use crate::config::Config;
 use crate::item::{Item, ItemOrigin, StreamUsage, TurnUsage, item_estimate_tokens};
 use crate::provider::{AbortSignal, Context, Provider, StreamEvent, StreamObserver};
 
@@ -16,13 +15,15 @@ unresolved problem in progress. Preserve exact paths, identifiers, and commands.
 pleasantries and restating the tool plumbing. The summary replaces the history, so everything \
 the next response needs must appear in it.";
 
+/// Recent tokens kept verbatim when compacting.
+const KEEP_RECENT_TOKENS: usize = 20_000;
+
 /// Replace the conversation with a streamed summary. Returns Ok(true) when
 /// history was replaced, Ok(false) when there was nothing to summarize, or
 /// Err with a user-actionable message (leaving the session unchanged).
 pub fn run(
     session: &mut AgentSession,
     provider: &dyn Provider,
-    config: &Config,
     hooks: &mut dyn TurnHooks,
     signal: &AbortSignal,
     instructions: Option<&str>,
@@ -33,7 +34,7 @@ pub fn run(
     if session.items.is_empty() {
         return Ok(false);
     }
-    let keep_recent = config.tokens_or("compact.keep_recent", 20_000) as usize;
+    let keep_recent = KEEP_RECENT_TOKENS;
     let items: Vec<Item> = session.context_items().to_vec();
     let Some(cut) = compaction_cut(&items, keep_recent) else {
         return Ok(false);

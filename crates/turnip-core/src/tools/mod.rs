@@ -18,8 +18,11 @@ use super::provider::ToolDef;
 use crate::config::Config;
 use crate::item::ItemImage;
 
+/// Maximum tool output kept for the model, in bytes (head+tail truncation).
+pub(crate) const TOOL_OUTPUT_CAP: usize = 50 * 1024;
+
 /// Everything a tool needs to run: the working directory to resolve paths
-/// against, and the configuration (output caps, timeouts, shell).
+/// against and the configuration (path policy).
 #[derive(Debug, Clone)]
 pub struct ToolEnv {
     pub cwd: PathBuf,
@@ -398,10 +401,10 @@ pub(crate) fn display_path(env: &ToolEnv, path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// Head+tail truncation of a tool output to the configured cap, with a
+/// Head+tail truncation of a tool output to [`TOOL_OUTPUT_CAP`], with a
 /// model-facing elision note appended.
-pub(crate) fn cap_output(env: &ToolEnv, output: &str) -> String {
-    let cap = env.config.size_or("tool_output_cap", 50 * 1024) as usize;
+pub(crate) fn cap_output(output: &str) -> String {
+    let cap = TOOL_OUTPUT_CAP;
     let bytes = output.as_bytes();
     if bytes.len() <= cap {
         return output.to_string();
