@@ -15,7 +15,8 @@
 //! state (last selection, session bookkeeping) that a settings sync should not
 //! clobber. Files live under the platform directories (`~/.config/turnip`,
 //! `~/.local/state/turnip` on Linux; `%APPDATA%\turnip`, `%LOCALAPPDATA%\turnip`
-//! on Windows). Nested keys are dotted paths (`providers.openai.base_url`);
+//! on Windows), overridable with `TURNIP_CONFIG_DIR` and `TURNIP_STATE_DIR`.
+//! Nested keys are dotted paths (`providers.openai.base_url`);
 //! the `providers.<id>.*` namespace holds known provider leaves read by the
 //! registry.
 //!
@@ -378,11 +379,21 @@ pub fn parse_bool(input: &str) -> Option<bool> {
 
 /// Directory holding turnip's user configuration files.
 pub fn config_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("TURNIP_CONFIG_DIR")
+        && !dir.is_empty()
+    {
+        return Some(PathBuf::from(dir));
+    }
     dirs::config_dir().map(|d| d.join("turnip"))
 }
 
 /// Directory holding turnip's machine-local state (sessions, last selection).
 pub fn state_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("TURNIP_STATE_DIR")
+        && !dir.is_empty()
+    {
+        return Some(PathBuf::from(dir));
+    }
     dirs::state_dir()
         .or_else(dirs::data_local_dir)
         .map(|d| d.join("turnip"))

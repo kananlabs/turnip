@@ -5,7 +5,10 @@ cd "$(dirname "$0")/.."
 
 cargo test --workspace --all-targets
 cargo build -p turnip-app
-python3 scripts/test_tui.py
+# The TUI regression tests drive a Unix PTY and only run on Linux.
+case "$(uname -s)" in
+Linux) python3 scripts/test_tui.py ;;
+esac
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo audit

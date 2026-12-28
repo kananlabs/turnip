@@ -240,8 +240,8 @@ impl Fixture {
             .current_dir(&self.cwd)
             .env("HOME", &self.root)
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("XDG_CONFIG_HOME", &self.config_home)
-            .env("XDG_STATE_HOME", &self.state_home);
+            .env("TURNIP_CONFIG_DIR", self.config_home.join("turnip"))
+            .env("TURNIP_STATE_DIR", self.state_home.join("turnip"));
         command
     }
 

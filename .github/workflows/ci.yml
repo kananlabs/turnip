@@ -11,8 +11,12 @@ permissions:
 
 jobs:
   checks:
-    name: Tests, formatting, lint, audit, and packaging
-    runs-on: ubuntu-latest
+    name: Tests, formatting, lint, audit, and packaging (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -22,4 +26,6 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
-      - run: ./scripts/check.sh
+      - name: Run checks
+        shell: bash
+        run: sh scripts/check.sh
