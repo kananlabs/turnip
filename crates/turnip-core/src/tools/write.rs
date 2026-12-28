@@ -98,6 +98,10 @@ mod tests {
             std::fs::read_to_string(dir.join("sub/f.txt")).unwrap(),
             "hello\n"
         );
-        assert_eq!(output, "Wrote sub/f.txt (2 lines), creating a new file");
+        let written = std::path::Path::new("sub").join("f.txt");
+        assert_eq!(
+            output,
+            format!("Wrote {} (2 lines), creating a new file", written.display())
+        );
     }
 }
