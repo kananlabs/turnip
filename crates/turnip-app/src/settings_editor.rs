@@ -341,11 +341,11 @@ fn prompt_text(
         }
         if key_event.code == KeyCode::Enter && !key_event.modifiers.intersects(KeyModifiers::ALT) {
             let value = editor.text.clone();
-            if !value.is_empty() {
-                if let Err(message) = validate(&value) {
-                    error = Some(message);
-                    continue;
-                }
+            if !value.is_empty()
+                && let Err(message) = validate(&value)
+            {
+                error = Some(message);
+                continue;
             }
             return Ok(Some(value));
         }
