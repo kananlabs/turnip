@@ -3,8 +3,9 @@
 turnip is a terminal coding assistant inspired by
 [hax](https://github.com/OleksandrChekhovskyi/hax) and
 [jig](https://tangled.org/gpanders.com/jig). It is simple, explicit,
-opinionated, and forkable. It reads and edits files, runs shell commands, and
-prints replies and tool output to terminal scrollback.
+opinionated, and forkable. It is cross-platform and runs on Linux, macOS, and
+Windows. It reads and edits files, runs shell commands, and prints replies and
+tool output to terminal scrollback.
 
 ## Quick start
 
