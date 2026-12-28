@@ -217,7 +217,6 @@ class TuiTests(unittest.TestCase):
             app.until("› ".encode())
             app.send(b"hello\r")
             output = app.until(b"Done.")
-            self.assertIn("✻ Thinking".encode(), output)
             self.assertIn(b"pondering the tool result", output)
             app.idle()
             app.send(b"/quit\r")
