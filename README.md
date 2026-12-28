@@ -1,8 +1,10 @@
 # turnip
 
-turnip is a terminal coding assistant and a Rust port of hax.
-It reads and edits files, runs shell commands, and prints replies and tool
-output to your terminal's scrollback without taking over the screen.
+turnip is a terminal coding assistant inspired by
+[hax](https://github.com/OleksandrChekhovskyi/hax) and
+[jig](https://tangled.org/gpanders.com/jig). It is simple, explicit,
+opinionated, and forkable. It reads and edits files, runs shell commands, and
+prints replies and tool output to terminal scrollback.
 
 ## Quick start
 
@@ -12,64 +14,37 @@ cargo run -p turnip-app -- --provider openai
 cargo run -p turnip-app -- -p "Explain this repository"
 ```
 
-Use `--provider ollama` or `--provider llamacpp` with a local server. turnip also
-supports Anthropic, OpenRouter, OpenCode Zen and Go, DeepSeek, and custom OpenAI
-Chat Completions or Anthropic Messages endpoints.
-
-Use `turnip login [provider]` and `turnip logout [provider]` to manage saved
-subscription credentials.
-
-Type `/help` for commands, `/provider` or `/model` to switch, and Ctrl+C to stop
-a running turn. With `-p`, stdout contains only the reply unless you add `--json`
-for JSONL output.
+Also supports Anthropic, GitHub Copilot, OpenRouter, OpenCode Zen and Go,
+DeepSeek, local servers (`ollama`, `llamacpp`), and custom OpenAI Chat
+Completions or Anthropic Messages endpoints. `turnip login [provider]` and
+`turnip logout [provider]` manage subscription credentials. In the REPL,
+`/help` lists commands, `/provider` and `/model` switch provider and model,
+and Ctrl+C stops a turn. With `-p`, stdout contains only the reply; `--json`
+writes JSONL.
 
 ## Config and sessions
 
-turnip is opinionated: behavior is fixed and the source is meant to be forked.
-Configuration is limited to provider connection details, model selection,
-the file-tool path policy, and sidecar ids. On Linux those live in
-`~/.config/turnip/config.json` and state lives in `~/.local/state/turnip/`.
-See [config.rs](crates/turnip-core/src/config.rs) for the settings and
-`TURNIP_*` environment variables.
+On Linux, config is `~/.config/turnip/config.json` and state is
+`~/.local/state/turnip/`. Config covers provider connections, model selection,
+file path policy, and sidecar ids; everything else is fixed in source. See
+[config.rs](crates/turnip-core/src/config.rs) and `TURNIP_*` variables.
 
-Sessions are saved as JSONL. Use `--continue` to resume the latest session for
-this directory, `--resume PATH` to pick one, or `--fork PATH` to start a copy.
-In the REPL, `/fork` lets you pick a past turn to branch from; `/fork N` forks
-after turn N.
+Sessions are JSONL. `--continue` resumes the latest session for this directory,
+`--resume PATH` selects one, and `--fork PATH` starts a copy. In the REPL,
+`/fork` selects a past turn and `/fork N` forks after turn N.
 
-`path.allow` and `path.deny` constrain the file tools (`read`, `edit`, `write`)
-after following symlinks. The `bash` tool is unrestricted by this policy and
-can access anything your user can; the file policy is not a sandbox.
+`path.allow` and `path.deny` apply to `read`, `edit`, and `write` after
+following symlinks. `bash` is not restricted; the file path policy is not a
+sandbox.
 
-## Sidecar tools
+## Sidecars
 
-`turnip-mcp` is a standalone stdio MCP client that turnip can invoke through
-its existing `bash` tool. Sidecars are first-party binaries installed next to
-the `turnip` executable; turnip never scans `PATH`. On first interactive start
-turnip opens the settings editor, which includes installed first-party
-sidecars. Reopen it with `turnip config` or `/config edit` in the REPL.
-Selections live as explicit ids in `~/.config/turnip/config.json`:
-
-```json
-{
-  "sidecars": ["mcp"]
-}
-```
-
-Configure MCP servers in `~/.config/turnip/mcp.json` (or pass `--config` /
-set `TURNIP_MCP_CONFIG`):
-
-```json
-{
-  "servers": {
-    "filesystem": {
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
-      "env": {}
-    }
-  }
-}
-```
+`turnip-mcp` is a stdio MCP client called through the `bash` tool. Sidecar
+binaries live next to `turnip`; `PATH` is not searched. Enable ids in
+`config.json` (`{"sidecars": ["mcp"]}`) or with `turnip config` / `/config edit`.
+MCP servers are configured in `~/.config/turnip/mcp.json` (overrides: `--config`,
+`TURNIP_MCP_CONFIG`) as a `servers` object mapping names to
+`{"command", "args", "env"}`.
 
 ```sh
 turnip-mcp list
@@ -77,14 +52,14 @@ turnip-mcp describe filesystem read_file
 turnip-mcp call filesystem read_file --args '{"path":"/tmp/example.txt"}'
 ```
 
-Commands print JSON on stdout; diagnostics go to stderr. A tool result with
-`isError: true` exits non-zero while still printing the result JSON.
+Commands write JSON to stdout and diagnostics to stderr. A tool result with
+`isError: true` exits non-zero and still prints the result JSON.
 
 ## Development
 
-[`turnip-core`](crates/turnip-core/) handles providers, tools, and sessions.
+[`turnip-core`](crates/turnip-core/) contains providers, tools, and sessions.
 [`turnip-app`](crates/turnip-app/) contains the CLI and terminal UI.
-[`turnip-mcp`](crates/turnip-mcp/) is the standalone stdio MCP sidecar.
+[`turnip-mcp`](crates/turnip-mcp/) contains the stdio MCP client.
 
 ```sh
 cargo test
