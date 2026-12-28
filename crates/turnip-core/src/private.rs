@@ -81,13 +81,17 @@ pub(crate) fn ensure_private_parent(path: &Path) -> io::Result<()> {
 }
 
 fn private_options() -> OpenOptions {
-    let mut options = OpenOptions::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
+        let mut options = OpenOptions::new();
         options.mode(0o600);
+        options
     }
-    options
+    #[cfg(not(unix))]
+    {
+        OpenOptions::new()
+    }
 }
 
 /// Open `path` for appending, creating it `0600` and tightening an existing

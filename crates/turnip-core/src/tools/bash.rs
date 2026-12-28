@@ -429,13 +429,9 @@ fn shell_command(command: &str) -> (String, Vec<String>) {
 #[cfg(windows)]
 fn which_bash() -> Option<std::path::PathBuf> {
     let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
-        let candidate = dir.join("bash.exe");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
+    std::env::split_paths(&path)
+        .map(|dir| dir.join("bash.exe"))
+        .find(|candidate| candidate.is_file())
 }
 
 #[cfg(unix)]
@@ -450,7 +446,7 @@ pub(crate) fn terminate_child(child: &mut std::process::Child) {
 }
 
 #[cfg(not(unix))]
-fn terminate_child(child: &mut std::process::Child) {
+pub(crate) fn terminate_child(child: &mut std::process::Child) {
     let _ = child.kill();
 }
 
