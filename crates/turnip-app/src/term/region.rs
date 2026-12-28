@@ -158,9 +158,8 @@ impl Region {
 
         self.top(out)?;
         let mut current_row = 0usize;
-        for index in 0..self.painted.len() {
+        for (index, old) in self.painted.iter().enumerate() {
             let next = visible.get(index);
-            let old = &self.painted[index];
             let changed = next.is_some_and(|line| line != old);
             let removed = next.is_none();
             if !changed && !removed {
