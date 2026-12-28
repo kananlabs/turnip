@@ -37,6 +37,7 @@ class App:
         config.mkdir(parents=True)
         (config / "config.json").write_text(json.dumps({
             "providers": {"openai": {"base_url": url}},
+            "setup_done": True,
         }))
         env = {key: value for key, value in os.environ.items() if not key.startswith("TURNIP_")}
         env.update(
